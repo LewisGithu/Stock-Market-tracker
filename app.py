@@ -18,10 +18,10 @@ import logging
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 
-st.set_page_config(page_title="Stock Market Tracker", page_icon="📊", layout="wide")
+st.set_page_config(page_title="Stock Market Tracker", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-@import url('https://://googleapis.com');
+@import url('https://googleapis.com');
 
 html, body, [class*="css"] {
     font-family: 'Inter', sans-serif;
