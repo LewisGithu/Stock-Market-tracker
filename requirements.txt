@@ -1,0 +1,10 @@
+streamlit
+streamlit-js-eval
+pandas
+plotly
+requests
+curl_cffi
+beautifulsoup4
+lxml
+yfinance
+urllib3
