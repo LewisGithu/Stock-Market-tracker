@@ -902,19 +902,19 @@ def _infer_sector(name: str) -> str:
     n = str(name).lower()
     if any(w in n for w in ["etf", "ametf", "satrix", "sygnia", "coreshares", "1nvest", "newgold", "fund"]):
         return "ETFs & Funds"
-    if any(w in n for w in ["bank", "banc", "finan", "insur", "assur", "capital", "invest", "credit", "holding", "sanlam", "old mutual", "absa", "firstrand", "nedbank", "capitec", "attijari", "bcp", "cih", "wafa", "hermes", "cib"]):
+    if any(w in n for w in ["bank", "banc", "finan", "insur", "assur", "capital", "invest", "credit", "holding", "sanlam", "old mutual", "absa", "firstrand", "nedbank", "capitec", "attijari", "bcp", "cih", "wafa", "hermes", "cib", "crdb", "nmb", "dcb", "mcb", "mkcb", "yetu", "mbp", "ticl", "tiga", "dse"]):
         return "Financials & Banking"
-    if any(w in n for w in ["gold", "plat", "mining", "mine", "mineral", "coal", "steel", "metal", "copper", "anglo", "impala", "sibanye", "harmony", "bhp", "glencore", "managem", "alum", "iron"]):
+    if any(w in n for w in ["gold", "plat", "mining", "mine", "mineral", "coal", "steel", "metal", "copper", "anglo", "impala", "sibanye", "harmony", "bhp", "glencore", "managem", "alum", "iron", "acacia"]):
         return "Mining & Materials"
     if any(w in n for w in ["telecom", "mobile", "mtn", "vodacom", "telkom", "maroc telecom", "iam", "tech", "software", "digital", "data", "naspers", "prosus", "fawry", "e-finance"]):
         return "Telecom & Technology"
-    if any(w in n for w in ["oil", "gas", "energy", "power", "electr", "petrol", "sasol", "total", "taqa", "afriquia", "elsewedy", "solar"]):
+    if any(w in n for w in ["oil", "gas", "energy", "power", "electr", "petrol", "sasol", "total", "taqa", "afriquia", "elsewedy", "solar", "tol", "swala"]):
         return "Energy & Utilities"
-    if any(w in n for w in ["prop", "reit", "real estate", "cement", "construct", "build", "lafarge", "talaat", "palm hills", "emaar", "sodic", "addoha", "alliances", "growthpoint", "redefine"]):
+    if any(w in n for w in ["prop", "reit", "real estate", "cement", "construct", "build", "lafarge", "talaat", "palm hills", "emaar", "sodic", "addoha", "alliances", "growthpoint", "redefine", "tpcc", "twiga", "tanga"]):
         return "Real Estate & Construction"
     if any(w in n for w in ["pharma", "health", "hosp", "medic", "aspen", "netcare", "mediclinic", "life health", "sothema"]):
         return "Healthcare & Pharma"
-    if any(w in n for w in ["retail", "shop", "food", "bev", "brew", "sugar", "agri", "tobacco", "consumer", "store", "woolworths", "pick n pay", "bidcorp", "tiger brands", "cosumar", "lesieur", "label vie", "juhayna", "edita", "eastern"]):
+    if any(w in n for w in ["retail", "shop", "food", "bev", "brew", "sugar", "agri", "tobacco", "consumer", "store", "woolworths", "pick n pay", "bidcorp", "tiger brands", "cosumar", "lesieur", "label vie", "juhayna", "edita", "eastern", "tbl", "tcc", "tatepa"]):
         return "Consumer & Retail"
     return "Industrials & Services"
 
@@ -1030,10 +1030,11 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                         p_val = pd.to_numeric(re.sub(r"[^\d.]", "", str(sr[prc_c])), errors="coerce") if prc_c else None
                                         c_val = pd.to_numeric(str(sr[chg_c]).replace("%", "").replace("+", "").strip(), errors="coerce") if chg_c else None
                                         v_val = pd.to_numeric(str(sr[vol_c]).replace(",", "").strip(), errors="coerce") if vol_c else None
+                                        full_n = str(sr[nam_c]).strip()
                                         extra_rows.append({
                                             "Ticker": st_sym,
-                                            "Full Name": str(sr[nam_c]).strip(),
-                                            "Sector": "Listed Equities",
+                                            "Full Name": full_n,
+                                            "Sector": _infer_sector(full_n),
                                             "Currency": ex_curr,
                                             "Price_num": float(p_val) if pd.notnull(p_val) else None,
                                             "Change": f"{c_val:+.2f}%" if pd.notnull(c_val) else "0.00%",
