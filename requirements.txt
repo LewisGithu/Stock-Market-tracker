@@ -8,3 +8,4 @@ beautifulsoup4
 lxml
 yfinance
 urllib3
+html5lib
