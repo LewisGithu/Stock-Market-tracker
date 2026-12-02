@@ -2773,7 +2773,7 @@ try:
         st.session_state["_pending_ticker"] = filtered_df.iloc[scr_rows[0]]["Ticker"]
         st.rerun()
     st.divider()
-    st.caption("Data sourced from African Financials, StockAnalysis & Yahoo Finance. Prices may be delayed. For informational purposes only—not investment advice.")
+    st.caption("Data sourced from AfricanFinancials.com, StockAnalysis.com, afx.kwayisi.org & Finance.Yahoo.com. Prices may be delayed. For informational purposes only—not investment advice.")
 
 except Exception as e:
     st.error(f"Error loading dashboard: {e}")
