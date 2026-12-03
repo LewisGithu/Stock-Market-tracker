@@ -902,7 +902,7 @@ def _infer_sector(name: str) -> str:
     n = str(name).lower()
     if any(w in n for w in ["etf", "ametf", "satrix", "sygnia", "coreshares", "1nvest", "newgold", "fund"]):
         return "ETFs & Funds"
-    if any(w in n for w in ["bank", "banc", "finan", "insur", "assur", "capital", "invest", "credit", "holding", "sanlam", "old mutual", "absa", "firstrand", "nedbank", "capitec", "attijari", "bcp", "cih", "wafa", "hermes", "cib", "crdb", "nmb", "dcb", "mcb", "mkcb", "yetu", "mbp", "ticl", "tiga", "dse"]):
+    if any(w in n for w in ["bank", "banc", "finan", "insur", "assur", "capital", "invest", "credit", "holding", "sanlam", "old mutual", "absa", "firstrand", "nedbank", "capitec", "attijari", "bcp", "cih", "wafa", "hermes", "cib", "crdb", "nmb", "dcb", "mcb", "mkcb", "yetu", "mbp", "ticl", "tiga", "dse", "access", "zenith", "uba", "gtco", "fbn", "stanbic", "fidelity", "wema", "sterling", "jaiz"]):
         return "Financials & Banking"
     if any(w in n for w in ["gold", "plat", "mining", "mine", "mineral", "coal", "steel", "metal", "copper", "anglo", "impala", "sibanye", "harmony", "bhp", "glencore", "managem", "alum", "iron", "acacia"]):
         return "Mining & Materials"
@@ -1028,6 +1028,8 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                         if not st_sym or st_sym[:6] in existing_t6:
                                             continue
                                         p_val = pd.to_numeric(re.sub(r"[^\d.]", "", str(sr[prc_c])), errors="coerce") if prc_c else None
+                                        if pd.isna(p_val) or float(p_val) <= 0:
+                                            continue
                                         c_val = pd.to_numeric(str(sr[chg_c]).replace("%", "").replace("+", "").strip(), errors="coerce") if chg_c else None
                                         v_val = pd.to_numeric(str(sr[vol_c]).replace(",", "").strip(), errors="coerce") if vol_c else None
                                         full_n = str(sr[nam_c]).strip()
@@ -1234,17 +1236,32 @@ def _bootstrap_from_browser_storage():
         st.session_state["_ls_bootstrapped"] = True
         try:
             parsed = json.loads(raw_ls) if isinstance(raw_ls, str) else raw_ls
-            if isinstance(parsed, dict) and parsed.get("p"):
-                if not st.session_state.get("portfolio"):
+            if isinstance(parsed, dict):
+                if parsed.get("p") and not st.session_state.get("portfolio"):
                     st.session_state.portfolio = parsed["p"]
-                if not st.session_state.get("val_history"):
-                    st.session_state["val_history"] = parsed.get("h", [])
-                if not st.session_state.get("tx_history"):
-                    st.session_state["tx_history"] = parsed.get("t", [])
-                save_portfolio(st.session_state.portfolio)
-                st.rerun()
+                ls_hist = parsed.get("h", [])
+                if ls_hist:
+                    merged_by_date = {x["Date"]: x for x in ls_hist if "Date" in x}
+                    for cur_x in st.session_state.get("val_history", []):
+                        if "Date" in cur_x:
+                            merged_by_date[cur_x["Date"]] = cur_x
+                    st.session_state["val_history"] = sorted(merged_by_date.values(), key=lambda d: d["Date"])
+                if parsed.get("t") and not st.session_state.get("tx_history"):
+                    st.session_state["tx_history"] = parsed["t"]
+                if st.session_state.get("portfolio"):
+                    save_portfolio(st.session_state.portfolio)
+                    st.rerun()
         except Exception:
             pass
+
+EX_CODE_TO_CURRENCY = {
+    "NSE": "KES", "NGX": "NGN", "GSE": "GHS", "DSE": "TZS",
+    "USE": "UGX", "LUSE": "ZMW", "BSE": "BWP", "SEM": "MUR",
+    "MSE": "MWK", "ZSE": "ZWG", "VFEX": "USD", "JSE": "ZAR",
+    "EGX": "EGP", "CSE": "MAD", "LSE": "GBP", "XETRA": "EUR",
+    "EURONEXT PARIS": "EUR", "TSE": "JPY", "TSX": "CAD",
+    "NASDAQ": "USD", "NYSE": "USD", "GLOBAL": "USD",
+}
 
 def load_saved_portfolio():
     raw_p = st.query_params.get("p", "")
@@ -1265,8 +1282,8 @@ def load_saved_portfolio():
                     "Exchange": t_ex,
                     "Country": "",
                     "Full Name": t_sym,
-                    "Sector": "Other",
-                    "Currency": "KES" if t_ex == "NSE" else "USD",
+                    "Sector": _infer_sector(t_sym),
+                    "Currency": EX_CODE_TO_CURRENCY.get(t_ex, "USD"),
                     "Shares": sh,
                     "Buy_Price": bp,
                     "Last_Price": bp,
@@ -2181,7 +2198,8 @@ try:
                 st.session_state.portfolio.append({
                     "Ticker": chosen_t, "Exchange": target_ex, "Country": target_country,
                     "Full Name": row_match.get("Full Name", chosen_t), "Sector": row_match.get("Sector", "Other"),
-                    "Currency": target_curr, "Shares": round(p_shares, 4), "Buy_Price": round(exec_price, 4), "Last_Price": live_p,
+                    "Currency": target_curr, "Shares": round(p_shares, 4), "Buy_Price": round(exec_price, 4),
+                    "Last_Price": live_p, "Buy_Date": pd.Timestamp.today().strftime("%Y-%m-%d"),
                 })
                 _log_portfolio_tx("BUY (NEW)", chosen_t, target_ex, target_country, p_shares, exec_price, target_curr, "Opened new position")
             save_portfolio(st.session_state.portfolio)
@@ -2273,14 +2291,17 @@ try:
             else:
                 cur_price = item.get("Last_Price", item["Buy_Price"])
                 full_name = item.get("Full Name", t_sym)
-                sector = item.get("Sector", "Other")
-                item_curr = item.get("Currency", "KES" if t_ex == "NSE" else "USD")
+                raw_sec = item.get("Sector", "Other")
+                sector = _infer_sector(full_name) if not raw_sec or raw_sec == "Other" else raw_sec
+                item_curr = EX_CODE_TO_CURRENCY.get(t_ex.upper(), item.get("Currency", "USD"))
                 day_chg_pct, div_ps = 0.0, 0.0
 
             fx_mult = fx_to_kes.get(item_curr, 1.0)
             cost_val_kes = item["Shares"] * item["Buy_Price"] * fx_mult
             mkt_val_kes = item["Shares"] * cur_price * fx_mult
             pnl_pct = ((cur_price - item["Buy_Price"]) / item["Buy_Price"] * 100) if item["Buy_Price"] > 0 else 0.0
+            today_str_p = pd.Timestamp.today().strftime("%Y-%m-%d")
+            effective_today_rate = pnl_pct if item.get("Buy_Date") == today_str_p else day_chg_pct
             est_div_kes = item["Shares"] * div_ps * fx_mult
 
             port_rows.append({
@@ -2294,7 +2315,7 @@ try:
                 "Buy Price": item["Buy_Price"],
                 "Current Price": cur_price,
                 "Value (KES)": mkt_val_kes,
-                "Day Chg (%)": day_chg_pct,
+                "Day Chg (%)": effective_today_rate,
                 "Total Return (%)": pnl_pct,
                 "Est. Div (KES)": est_div_kes,
                 "_cost_val_kes": cost_val_kes,
