@@ -1185,7 +1185,8 @@ def get_fx_rates_to_kes() -> dict:
     fallback = {
         "KES": 1.0, "USD": 130.0, "ZAR": 7.3, "NGN": 0.085, "GHS": 8.4,
         "TZS": 0.050, "UGX": 0.035, "ZMW": 4.9, "BWP": 9.6, "MUR": 2.8,
-        "MWK": 0.075, "EUR": 141.0, "GBP": 165.0, "GBp": 1.65, "JPY": 0.86,
+        "MWK": 0.075, "EGP": 2.60, "MAD": 13.0, "CAD": 95.0, "ZWG": 5.0,
+        "EUR": 141.0, "GBP": 165.0, "GBp": 1.65, "JPY": 0.86,
     }
     try:
         resp = requests.get("https://open.er-api.com/v6/latest/KES", timeout=8)
@@ -2297,6 +2298,8 @@ try:
                 day_chg_pct, div_ps = 0.0, 0.0
 
             fx_mult = fx_to_kes.get(item_curr, 1.0)
+            if t_ex.upper() == "ZSE" and item_curr == "ZWG":
+                fx_mult = fx_mult / 100.0
             cost_val_kes = item["Shares"] * item["Buy_Price"] * fx_mult
             mkt_val_kes = item["Shares"] * cur_price * fx_mult
             pnl_pct = ((cur_price - item["Buy_Price"]) / item["Buy_Price"] * 100) if item["Buy_Price"] > 0 else 0.0
