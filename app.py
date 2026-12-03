@@ -1212,6 +1212,7 @@ LS_BUNDLE_KEY = "pan_african_tracker_bundle_v2"
 def _sync_to_browser_storage(portfolio_list: list, val_hist_list: list, tx_list: list):
     if streamlit_js_eval is None:
         return
+    st.session_state["_ls_write_seq"] = st.session_state.get("_ls_write_seq", 0) + 1
     bundle_str = json.dumps({
         "p": portfolio_list,
         "h": val_hist_list,
@@ -1219,7 +1220,7 @@ def _sync_to_browser_storage(portfolio_list: list, val_hist_list: list, tx_list:
     })
     streamlit_js_eval(
         js_expressions=f"localStorage.setItem('{LS_BUNDLE_KEY}', {json.dumps(bundle_str)})",
-        key=f"ls_write_{len(portfolio_list)}_{len(tx_list)}_{int(time.time())}"
+        key=f"ls_write_{st.session_state['_ls_write_seq']}"
     )
 
 def _bootstrap_from_browser_storage():
@@ -1822,7 +1823,11 @@ try:
             title=f"{stock_row['Full Name']} ({selected_ticker}) — {tf_choice} Price Trend ({pct_chg:+.2f}%)",
             labels={"Price": f"Price ({stock_curr})", "Date": ""}
         )
-        fig_hist.update_traces(line=dict(color=line_color, width=2.5), fillcolor=fill_color)
+        fig_hist.update_traces(
+            line=dict(color=line_color, width=2.5),
+            fillcolor=fill_color,
+            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Price: {stock_curr} %{{y:,.2f}}<extra></extra>"
+        )
         fig_hist.update_layout(
             template="plotly_white",
             autosize=True,
