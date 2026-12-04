@@ -225,6 +225,24 @@ iframe[title*="streamlit_js_eval"] {
     height: 0 !important;
     width: 0 !important;
 }
+
+/* Mobile responsiveness */
+@media (max-width: 640px) {
+    [data-testid="stAppViewContainer"] h1 {
+        font-size: 1.65rem !important;
+    }
+    [data-testid="stAppViewContainer"] h2,
+    [data-testid="stAppViewContainer"] h3 {
+        font-size: 1.2rem !important;
+    }
+    div[data-testid="stMetric"] {
+        min-height: 92px !important;
+        padding: 10px 12px !important;
+    }
+    div[data-testid="stMetricValue"] {
+        font-size: 1.25rem !important;
+    }
+}
 </style>
 
 """, unsafe_allow_html=True)
@@ -1543,7 +1561,7 @@ try:
             .drop_duplicates(subset=["Ticker"])
             .sort_values("YTD (%)", ascending=True)
         )
-        movers_df["Label"] = movers_df["Ticker"] + " — " + movers_df["Full Name"].str.slice(0, 22)
+        movers_df["Label"] = movers_df["Ticker"]
         movers_df["Direction"] = movers_df["YTD (%)"].apply(lambda x: "Gainer" if x >= 0 else "Loser")
 
         fig_movers = px.bar(
@@ -1558,40 +1576,42 @@ try:
             title="Top 10 Gainers & Top 5 Losers (YTD %)"
         )
         fig_movers.update_traces(
-            texttemplate="%{text:+.2f}%",
-            hovertemplate="<b>%{customdata[0]}</b><br>YTD Return: %{x:+.2f}%<br>Price: %{customdata[1]:,.2f}<extra></extra>"
+            texttemplate="%{text:+.1f}%",
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="<b>%{y} — %{customdata[0]}</b><br>YTD Return: %{x:+.2f}%<br>Price: %{customdata[1]:,.2f}<extra></extra>"
         )
         fig_movers.add_vline(x=0, line_width=1.5, line_color="#1E3A8A")
         min_val = movers_df["YTD (%)"].min()
         max_val = movers_df["YTD (%)"].max()
-        pad_left = min(min_val * 2.8, -max_val * 0.14, -40)
-        pad_right = max_val * 1.25
- 
+        pad_left = min(min_val * 1.45, -max_val * 0.28, -60)
+        pad_right = max_val * 1.32
+
         fig_movers.update_layout(
             template="plotly_white",
             showlegend=False,
             autosize=True,
             paper_bgcolor="#FFFFFF",
             plot_bgcolor="#FFFFFF",
-            font=dict(color="#0F172A", size=12),
-            title=dict(font=dict(color="#0F172A", size=16)),
+            font=dict(color="#0F172A", size=11),
+            title=dict(text="Top 10 Gainers & Top 5 Losers (YTD %)", font=dict(color="#0F172A", size=14), x=0.02),
             xaxis=dict(
                 range=[pad_left, pad_right],
-                title=dict(text="YTD Return (%)", font=dict(color="#0F172A")),
-                tickfont=dict(color="#0F172A")
+                title=dict(text="YTD Return (%)", font=dict(color="#0F172A", size=11)),
+                tickfont=dict(color="#0F172A", size=10)
             ),
             yaxis=dict(
                 title="",
                 automargin=True,
-                tickfont=dict(color="#0F172A", size=12)
+                tickfont=dict(color="#0F172A", size=11)
             ),
-            height=500,
-            margin=dict(l=20, r=65, t=55, b=40)
+            height=480,
+            margin=dict(l=12, r=48, t=55, b=35)
         )
         st.plotly_chart(
             fig_movers,
             width="stretch",
-            config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
+            config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False}
         )
 
     st.divider()
@@ -1838,7 +1858,7 @@ try:
             hist_df,
             x="Date",
             y="Price",
-            title=f"{stock_row['Full Name']} ({selected_ticker}) — {tf_choice} Price Trend ({pct_chg:+.2f}%)",
+            title=f"{selected_ticker} — {tf_choice} Trend ({pct_chg:+.2f}%)",
             labels={"Price": f"Price ({stock_curr})", "Date": ""}
         )
         fig_hist.update_traces(
@@ -1851,12 +1871,12 @@ try:
             autosize=True,
             paper_bgcolor="#FFFFFF",
             plot_bgcolor="#FFFFFF",
-            font=dict(color="#0F172A", size=12),
-            title=dict(font=dict(color="#0F172A", size=15)),
-            xaxis=dict(tickfont=dict(color="#0F172A")),
-            yaxis=dict(tickprefix=f"{stock_curr} ", tickfont=dict(color="#0F172A")),
-            height=380,
-            margin=dict(l=20, r=30, t=50, b=20)
+            font=dict(color="#0F172A", size=11),
+            title=dict(font=dict(color="#0F172A", size=14), x=0.02),
+            xaxis=dict(tickfont=dict(color="#0F172A", size=10)),
+            yaxis=dict(tickprefix=f"{stock_curr} ", tickfont=dict(color="#0F172A", size=10)),
+            height=340,
+            margin=dict(l=14, r=18, t=52, b=20)
         )
 
         if high_52 is not None:
@@ -1879,7 +1899,7 @@ try:
         st.plotly_chart(
             fig_hist,
             width="stretch",
-            config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
+            config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False}
         )
     else:
         horizon_order = ["1W", "1M", "3M", "6M", "6MO", "YTD", "1Y", "1YR"]
@@ -2081,9 +2101,20 @@ try:
     # ==========================================
     # SECTION C: UNIFIED MULTI-EXCHANGE PORTFOLIO TRACKER
     # ==========================================
-    st.subheader("Unified Multi-Exchange Portfolio Tracker")
+    p_hdr_col, p_curr_col = st.columns([3.4, 1.0])
+    with p_hdr_col:
+        st.subheader("Unified Multi-Exchange Portfolio Tracker")
+    with p_curr_col:
+        disp_curr = st.selectbox(
+            "Display Currency:",
+            options=["KES", "USD", "ZAR", "NGN", "GHS", "TZS", "UGX", "ZMW", "BWP", "MUR", "MWK", "EGP", "MAD", "ZWG", "GBP", "EUR", "JPY", "CAD"],
+            index=0,
+            key="port_display_currency"
+        )
 
     _bootstrap_from_browser_storage()
+    fx_to_kes = get_fx_rates_to_kes()
+    kes_to_disp = 1.0 / fx_to_kes.get(disp_curr, 1.0)
 
     if not isinstance(st.session_state.get("portfolio"), list):
         st.session_state.portfolio = load_saved_portfolio()
@@ -2092,7 +2123,11 @@ try:
     if "val_history" not in st.session_state:
         st.session_state["val_history"] = []
 
-    def _log_portfolio_tx(action: str, ticker: str, exchange: str, country: str, shares: float, price: float, curr_c: str, note: str = ""):
+    def _log_portfolio_tx(
+        action: str, ticker: str, exchange: str, country: str, shares: float,
+        price: float, curr_c: str, note: str = "",
+        buy_cost: float = None, sale_value: float = None, realized_pnl: float = None
+    ):
         ts = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
         st.session_state["tx_history"].insert(0, {
             "Timestamp": ts,
@@ -2103,6 +2138,9 @@ try:
             "Shares": round(float(shares), 4),
             "Price": round(float(price), 2),
             "Currency": curr_c,
+            "Buy Cost": f"{curr_c} {buy_cost:,.2f}" if buy_cost is not None else "—",
+            "Sale Value": f"{curr_c} {sale_value:,.2f}" if sale_value is not None else "—",
+            "Realized P&L": f"{curr_c} {realized_pnl:+,.2f}" if realized_pnl is not None else "—",
             "Notes": note,
         })
 
@@ -2173,8 +2211,62 @@ try:
                 key="port_cost"
             )
 
+    exec_col, preview_col = st.columns([1.3, 2.7])
+    with preview_col:
+        if trade_side == "Buy":
+            prev_t = p_choice.split(" — ")[0].strip()
+            prev_rows = df[df["Ticker"] == prev_t]
+            if not prev_rows.empty:
+                pr_r = prev_rows.iloc[0]
+                pr_live = float(pr_r["Price_num"]) if pd.notnull(pr_r["Price_num"]) else 0.0
+                pr_unit = p_cost if p_cost > 0 else pr_live
+                pr_curr = pr_r.get("Currency", curr)
+                pr_ex = pr_r.get("Exchange", ex_code) if ex_code == "GLOBAL" else ex_code
+                pr_fx = fx_to_kes.get(pr_curr, 1.0)
+                if pr_ex.upper() == "ZSE" and pr_curr == "ZWG":
+                    pr_fx = pr_fx / 100.0
+                est_total_disp = p_shares * pr_unit * pr_fx * kes_to_disp
+                st.markdown(
+                    f"""
+                    <div style="background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.28); padding: 8px 14px; border-radius: 8px; color: #FFFFFF; font-size: 0.92rem;">
+                        <strong>Est. Buy Cost:</strong> <span style="color: #34D399; font-weight: 700;">{disp_curr} {est_total_disp:,.2f}</span>
+                        <span style="color: #CBD5E1; font-size: 0.84rem;"> &nbsp;({p_shares:g} shares @ {pr_curr} {pr_unit:,.2f})</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True
+                )
+        elif trade_side == "Sell" and st.session_state.portfolio:
+            sell_fx = fx_to_kes.get(sell_curr_lbl, 1.0)
+            if sel_ex_sell.upper() == "ZSE" and sell_curr_lbl == "ZWG":
+                sell_fx = sell_fx / 100.0
+            held_sh_avail = float(held_match.get("Shares", p_shares))
+            eff_sell_sh = min(float(p_shares), held_sh_avail)
+            avg_buy_p = float(held_match.get("Buy_Price", p_cost))
+
+            est_buy_cost_disp = eff_sell_sh * avg_buy_p * sell_fx * kes_to_disp
+            est_sale_val_disp = eff_sell_sh * p_cost * sell_fx * kes_to_disp
+            est_pnl_disp = est_sale_val_disp - est_buy_cost_disp
+            est_pnl_pct = ((p_cost - avg_buy_p) / avg_buy_p * 100) if avg_buy_p > 0 else 0.0
+            pnl_clr = "#34D399" if est_pnl_disp >= 0 else "#F87171"
+
+            st.markdown(
+                f"""
+                <div style="background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.28); padding: 8px 14px; border-radius: 8px; color: #FFFFFF; font-size: 0.90rem;">
+                    <strong>Sale Value:</strong> <span style="color: #FBBF24; font-weight: 700;">{disp_curr} {est_sale_val_disp:,.2f}</span>
+                    &nbsp;|&nbsp;
+                    <strong>Buy Cost:</strong> <span style="color: #E2E8F0; font-weight: 600;">{disp_curr} {est_buy_cost_disp:,.2f}</span>
+                    &nbsp;|&nbsp;
+                    <strong>Est. P&amp;L:</strong> <span style="color: {pnl_clr}; font-weight: 700;">{disp_curr} {est_pnl_disp:+,.2f} ({est_pnl_pct:+.2f}%)</span>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
     btn_label = "🟢 Execute Buy Order" if trade_side == "Buy" else "🔴 Execute Sell Order"
-    if st.button(btn_label, key="port_add_btn"):
+    with exec_col:
+        exec_clicked = st.button(btn_label, key="port_add_btn", width="stretch")
+
+    if exec_clicked:
         st.session_state["_prev_portfolio"] = [dict(x) for x in st.session_state.portfolio]
 
         if trade_side == "Buy":
@@ -2194,7 +2286,7 @@ try:
                 existing["Shares"] = round(tot_sh, 4)
                 existing["Buy_Price"] = round(w_avg, 4)
                 existing["Last_Price"] = live_p
-                _log_portfolio_tx("BUY (ADD)", chosen_t, target_ex, target_country, p_shares, exec_price, target_curr, f"New total: {tot_sh:g} shares @ avg {w_avg:,.2f}")
+                _log_portfolio_tx("BUY (ADD)", chosen_t, target_ex, target_country, p_shares, exec_price, target_curr, f"New total: {tot_sh:g} shares @ avg {w_avg:,.2f}", buy_cost=p_shares * exec_price)
             else:
                 st.session_state.portfolio.append({
                     "Ticker": chosen_t, "Exchange": target_ex, "Country": target_country,
@@ -2202,7 +2294,7 @@ try:
                     "Currency": target_curr, "Shares": round(p_shares, 4), "Buy_Price": round(exec_price, 4),
                     "Last_Price": live_p, "Buy_Date": pd.Timestamp.today().strftime("%Y-%m-%d"),
                 })
-                _log_portfolio_tx("BUY (NEW)", chosen_t, target_ex, target_country, p_shares, exec_price, target_curr, "Opened new position")
+                _log_portfolio_tx("BUY (NEW)", chosen_t, target_ex, target_country, p_shares, exec_price, target_curr, "Opened new position", buy_cost=p_shares * exec_price)
             save_portfolio(st.session_state.portfolio)
             st.rerun()
 
@@ -2215,17 +2307,19 @@ try:
                 sell_sh = min(float(p_shares), old_sh)
                 live_hit = st.session_state.get("market_cache", {}).get(f"{chosen_ex_part}:{chosen_t}", {})
                 exec_price = float(live_hit["Price_num"]) if live_hit.get("Price_num") else float(existing.get("Last_Price", existing["Buy_Price"]))
-                realized_pnl = (exec_price - float(existing["Buy_Price"])) * sell_sh
+                buy_cost_total = float(existing["Buy_Price"]) * sell_sh
+                sale_val_total = exec_price * sell_sh
+                realized_pnl = sale_val_total - buy_cost_total
                 rem_sh = round(old_sh - sell_sh, 4)
                 tx_country = existing.get("Country") or ex_country_map.get(chosen_ex_part.upper(), chosen_ex_part)
                 if rem_sh <= 0:
                     st.session_state.portfolio = [i for i in st.session_state.portfolio if not (i["Ticker"] == chosen_t and i.get("Exchange", "NSE") == chosen_ex_part)]
-                    note_s = f"Closed position @ live price | Realized P&L: {existing.get('Currency', '')} {realized_pnl:+,.2f}"
+                    note_s = f"Closed position @ avg buy {existing['Buy_Price']:,.2f}"
                 else:
                     existing["Shares"] = rem_sh
                     existing["Last_Price"] = exec_price
-                    note_s = f"Remaining: {rem_sh:g} shares | Realized P&L: {existing.get('Currency', '')} {realized_pnl:+,.2f}"
-                _log_portfolio_tx("SELL", chosen_t, chosen_ex_part, tx_country, sell_sh, exec_price, existing.get("Currency", "KES"), note_s)
+                    note_s = f"Remaining: {rem_sh:g} shares @ avg buy {existing['Buy_Price']:,.2f}"
+                _log_portfolio_tx("SELL", chosen_t, chosen_ex_part, tx_country, sell_sh, exec_price, existing.get("Currency", "KES"), note_s, buy_cost=buy_cost_total, sale_value=sale_val_total, realized_pnl=realized_pnl)
                 save_portfolio(st.session_state.portfolio)
                 st.rerun()
 
@@ -2327,21 +2421,30 @@ try:
         port_df = pd.DataFrame(port_rows)
         total_val_kes = port_df["Value (KES)"].sum()
         total_cost_kes = port_df["_cost_val_kes"].sum()
-        total_pnl_kes = total_val_kes - total_cost_kes
+        _record_portfolio_val_snapshot(total_val_kes, total_cost_kes)
+
+        kes_to_disp = 1.0 / fx_to_kes.get(disp_curr, 1.0)
+        val_col_disp = f"Value ({disp_curr})"
+        div_col_disp = f"Est. Div ({disp_curr})"
+        port_df[val_col_disp] = port_df["Value (KES)"] * kes_to_disp
+        port_df[div_col_disp] = port_df["Est. Div (KES)"] * kes_to_disp
+
+        total_val_disp = total_val_kes * kes_to_disp
+        total_cost_disp = total_cost_kes * kes_to_disp
+        total_pnl_disp = total_val_disp - total_cost_disp
         total_return_pct = ((total_val_kes - total_cost_kes) / total_cost_kes * 100) if total_cost_kes > 0 else 0.0
         weighted_day_rate = ((port_df["Value (KES)"] * port_df["Day Chg (%)"]).sum() / total_val_kes) if total_val_kes > 0 else 0.0
-        total_est_div_kes = port_df["Est. Div (KES)"].sum()
-        _record_portfolio_val_snapshot(total_val_kes, total_cost_kes)
+        total_est_div_disp = port_df[div_col_disp].sum()
 
         port_df["Allocation (%)"] = (port_df["Value (KES)"] / total_val_kes * 100) if total_val_kes > 0 else 0.0
 
         pk1, pk2, pk3, pk4 = st.columns(4)
-        pk1.metric("Total Portfolio (KES)", f"KES {total_val_kes:,.2f}")
+        pk1.metric(f"Total Portfolio ({disp_curr})", f"{disp_curr} {total_val_disp:,.2f}")
         pk2.metric("Today's Portfolio Rate", f"{weighted_day_rate:+.2f}%")
-        pk3.metric("Total Return (P&L)", f"{total_return_pct:+.2f}%", delta=f"KES {total_pnl_kes:+,.2f}")
-        pk4.metric("Est. Annual Div (KES)", f"KES {total_est_div_kes:,.2f}")
+        pk3.metric("Total Return (P&L)", f"{total_return_pct:+.2f}%", delta=f"{disp_curr} {total_pnl_disp:+,.2f}")
+        pk4.metric(f"Est. Annual Div ({disp_curr})", f"{disp_curr} {total_est_div_disp:,.2f}")
 
-        show_p_cols = ["Ticker", "Exchange", "Country", "Company Name", "Sector", "Currency", "Shares", "Buy Price", "Current Price", "Value (KES)", "Allocation (%)", "Total Return (%)", "Est. Div (KES)"]
+        show_p_cols = ["Ticker", "Exchange", "Country", "Company Name", "Sector", "Currency", "Shares", "Buy Price", "Current Price", val_col_disp, "Allocation (%)", "Total Return (%)", div_col_disp]
         styled_port = (
             port_df[show_p_cols]
             .style.map(color_pos_neg, subset=["Total Return (%)"])
@@ -2359,10 +2462,10 @@ try:
                 "Shares": st.column_config.NumberColumn("Shares", format="%.2f"),
                 "Buy Price": st.column_config.NumberColumn("Buy (Local)", format="%.2f"),
                 "Current Price": st.column_config.NumberColumn("Price (Local)", format="%.2f"),
-                "Value (KES)": st.column_config.NumberColumn("Value (KES)", format="KES %,.2f"),
+                val_col_disp: st.column_config.NumberColumn(val_col_disp, format=f"{disp_curr} %,.2f"),
                 "Allocation (%)": st.column_config.NumberColumn("Weight (%)", format="%.1f%%"),
                 "Total Return (%)": st.column_config.NumberColumn("Return (%)", format="%+.2f%%"),
-                "Est. Div (KES)": st.column_config.NumberColumn("Est. Div (KES)", format="KES %,.2f"),
+                div_col_disp: st.column_config.NumberColumn(div_col_disp, format=f"{disp_curr} %,.2f"),
             }
         )
         p_sel_rows = ev_port.selection.rows if ev_port and hasattr(ev_port, "selection") else []
@@ -2490,47 +2593,54 @@ try:
                         if not sliced_p.empty:
                             p_hist_df = sliced_p
 
+                    p_hist_df["Value_Disp"] = p_hist_df["Value_KES"] * kes_to_disp
+                    if "Cost_KES" in p_hist_df.columns:
+                        p_hist_df["Cost_Disp"] = p_hist_df["Cost_KES"] * kes_to_disp
+
                     fig_ptrend = px.area(
                         p_hist_df,
                         x="Date",
-                        y="Value_KES",
+                        y="Value_Disp",
                         markers=True,
-                        title=f"Portfolio Market Value Trend Over Time ({pt_tf} — KES)",
-                        labels={"Value_KES": "Market Value (KES)", "Date": ""}
+                        title=f"Portfolio Value Trend ({pt_tf} — {disp_curr})",
+                        labels={"Value_Disp": f"Market Value ({disp_curr})", "Date": ""}
                     )
                     fig_ptrend.update_traces(
                         line=dict(color="#059669", width=2.5),
                         marker=dict(size=7, color="#059669"),
                         fillcolor="rgba(5, 150, 105, 0.14)",
-                        hovertemplate="<b>%{x|%b %d, %Y}</b><br>Value: KES %{y:,.2f}<extra></extra>"
+                        hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Value: {disp_curr} %{{y:,.2f}}<extra></extra>"
                     )
-                    if "Cost_KES" in p_hist_df.columns:
+                    if "Cost_Disp" in p_hist_df.columns:
                         fig_ptrend.add_scatter(
                             x=p_hist_df["Date"],
-                            y=p_hist_df["Cost_KES"],
+                            y=p_hist_df["Cost_Disp"],
                             mode="lines",
-                            name="Invested Cost (KES)",
+                            name=f"Invested Cost ({disp_curr})",
                             line=dict(color="#1E3A8A", width=1.8, dash="dash"),
-                            hovertemplate="<b>%{x|%b %d, %Y}</b><br>Cost Basis: KES %{y:,.2f}<extra></extra>"
+                            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Cost Basis: {disp_curr} %{{y:,.2f}}<extra></extra>"
                         )
+                    day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
+                    x_cfg = dict(tickformat="%b %d, %Y", tickfont=dict(color="#0F172A", size=10))
+                    if day_span <= 14:
+                        x_cfg["dtick"] = 86400000.0
+                    else:
+                        x_cfg["nticks"] = 6
+
                     fig_ptrend.update_layout(
                         template="plotly_white",
                         autosize=True,
                         paper_bgcolor="#FFFFFF",
                         plot_bgcolor="#FFFFFF",
-                        font=dict(color="#0F172A", size=12),
-                        title=dict(font=dict(color="#0F172A", size=15)),
-                        legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="center", x=0.5),
-                        yaxis=dict(tickprefix="KES ", tickfont=dict(color="#0F172A")),
-                        xaxis=dict(
-                            tickformat="%b %d, %Y",
-                            nticks=8,
-                            tickfont=dict(color="#0F172A")
-                        ),
-                        height=350,
-                        margin=dict(l=20, r=30, t=50, b=30)
+                        font=dict(color="#0F172A", size=11),
+                        title=dict(text=f"Portfolio Value Trend ({pt_tf} — {disp_curr})", font=dict(color="#0F172A", size=14), x=0.02),
+                        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
+                        yaxis=dict(tickprefix=f"{disp_curr} ", tickfont=dict(color="#0F172A", size=10)),
+                        xaxis=x_cfg,
+                        height=330,
+                        margin=dict(l=14, r=18, t=52, b=35)
                     )
-                    st.plotly_chart(fig_ptrend, width="stretch", config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False})
+                    st.plotly_chart(fig_ptrend, width="stretch", config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False})
             except Exception:
                 pass
 
@@ -2540,14 +2650,14 @@ try:
             fig_alloc = px.pie(
                 port_df,
                 names="Ticker",
-                values="Value (KES)",
+                values=val_col_disp,
                 hole=0.45,
                 title="Portfolio Weight by Stock (Ticker)",
                 color_discrete_sequence=["#059669", "#1E3A8A", "#10B981", "#2563EB", "#34D399", "#3B82F6"]
             )
             fig_alloc.update_traces(
                 textinfo="label+percent",
-                hovertemplate="<b>Ticker: %{label}</b><br>Value: KES %{value:,.2f}<br>Weight: %{percent}<extra></extra>"
+                hovertemplate=f"<b>Ticker: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
             )
             fig_alloc.update_layout(
                 autosize=True,
@@ -2565,18 +2675,18 @@ try:
             )
 
         with w_col2:
-            sector_alloc = port_df.groupby("Sector", as_index=False)["Value (KES)"].sum()
+            sector_alloc = port_df.groupby("Sector", as_index=False)[val_col_disp].sum()
             fig_sec = px.pie(
                 sector_alloc,
                 names="Sector",
-                values="Value (KES)",
+                values=val_col_disp,
                 hole=0.45,
                 title="Portfolio Weight by Sector",
                 color_discrete_sequence=["#1E3A8A", "#059669", "#3B82F6", "#10B981", "#60A5FA", "#34D399"]
             )
             fig_sec.update_traces(
                 textinfo="label+percent",
-                hovertemplate="<b>Sector: %{label}</b><br>Value: KES %{value:,.2f}<br>Weight: %{percent}<extra></extra>"
+                hovertemplate=f"<b>Sector: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
             )
             fig_sec.update_layout(
                 autosize=True,
