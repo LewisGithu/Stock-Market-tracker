@@ -226,6 +226,12 @@ iframe[title*="streamlit_js_eval"] {
     width: 0 !important;
 }
 
+/* Hide internal (index) toggle from st.dataframe column visibility popover */
+[data-testid="stPopoverBody"] label:nth-of-type(2),
+[data-testid="stPopoverBody"] > div > div:nth-child(2) {
+display: none !important;
+}
+
 /* Mobile responsiveness */
 @media (max-width: 640px) {
     [data-testid="stAppViewContainer"] h1 {
@@ -381,7 +387,7 @@ def load_global_universe() -> pd.DataFrame:
         try:
             url = (
                 f"{base_api}?type=a&m=marketCap&s=desc"
-                f"&c=s,n,sector,price,change,trYTD,volume,peRatio,pbRatio,dps,dividendYield"
+                f"&c=s,n,sector,marketCap,price,change,trYTD,volume,peRatio,pbRatio,dps,dividendYield"
                 f"&sc=marketCap&f=exchangeCode-is-{ex_id},subtype-is-stock&i=symbols"
             )
             resp = session.get(url, headers={"Referer": "https://stockanalysis.com"}, timeout=12)
@@ -395,13 +401,17 @@ def load_global_universe() -> pd.DataFrame:
                     continue
                 p_v = pd.to_numeric(it.get("price"), errors="coerce")
                 c_v = pd.to_numeric(it.get("change"), errors="coerce")
+                mc_v = pd.to_numeric(it.get("marketCap"), errors="coerce")
+                full_g_name = str(it.get("n") or sym).strip()
+                raw_g_sec = str(it.get("sector") or "").strip()
                 rows.append({
                     "Ticker": sym,
-                    "Full Name": str(it.get("n") or sym).strip(),
+                    "Full Name": full_g_name,
                     "Exchange": ex_lbl,
                     "Country": country_lbl,
-                    "Sector": str(it.get("sector") or "Global Equities").strip(),
+                    "Sector": raw_g_sec if raw_g_sec and raw_g_sec != "None" else _infer_sector(full_g_name),
                     "Currency": curr_code,
+                    "Market_Cap_num": float(mc_v) if pd.notnull(mc_v) and float(mc_v) > 0 else None,
                     "Price_num": round(float(p_v), 2) if pd.notnull(p_v) else None,
                     "Change": f"{float(c_v):+.2f}%" if pd.notnull(c_v) else "0.00%",
                     "YTD (%)": pd.to_numeric(it.get("trYTD"), errors="coerce"),
@@ -604,12 +614,69 @@ def auto_match_ticker(company_name: str, fund_df: pd.DataFrame) -> str:
         return fund_df.loc[fund_df["Full Name"] == matches[0], "Ticker"].values[0]
     return clean
 
+SA_SLUG_TO_EX_ID = {
+    "nairobi-stock-exchange": "NASE",
+    "nigerian-stock-exchange": "NGX",
+    "ghana-stock-exchange": "GHSE",
+    "tanzania-stock-exchange": "DAR",
+    "uganda-securities-exchange": "UGSE",
+    "lusaka-stock-exchange": "LUSE",
+    "botswana-stock-exchange": "BSM",
+    "mauritius-stock-exchange": "MUSE",
+    "malawi-stock-exchange": "MAL",
+    "zimbabwe-stock-exchange": "ZMWE",
+    "johannesburg-stock-exchange": "JSE",
+    "egyptian-stock-exchange": "EGX",
+    "casablanca-stock-exchange": "CBSE",
+}
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
     if not sa_slug:
         return pd.DataFrame(columns=["Ticker"])
     session = get_http_session()
     merged_out = pd.DataFrame()
+
+    ex_id_api = SA_SLUG_TO_EX_ID.get(sa_slug)
+    if ex_id_api:
+        try:
+            base_api = "/".join(["https:/", "stockanalysis.com", "_api", "endpoints", "screener", "table"])
+            api_u = (
+                f"{base_api}?type=a&m=marketCap&s=desc"
+                f"&c=s,n,marketCap,price,change,trYTD,volume,peRatio,pbRatio,dps,dividendYield"
+                f"&sc=marketCap&f=exchangeCode-is-{ex_id_api},subtype-is-stock&i=symbols"
+            )
+            r_api = session.get(api_u, headers={"Referer": "https://stockanalysis.com"}, timeout=12)
+            if r_api.status_code == 200:
+                items = r_api.json().get("data", {}).get("data", [])
+                if items:
+                    api_rows = []
+                    for it in items:
+                        raw_s = str(it.get("s", "")).strip()
+                        sym = (raw_s.split("/")[-1] if "/" in raw_s else raw_s).upper()
+                        if sym == "CARB":
+                            sym = "CRBC"
+                        if not sym:
+                            continue
+                        p_num = pd.to_numeric(it.get("price"), errors="coerce")
+                        c_num = pd.to_numeric(it.get("change"), errors="coerce")
+                        api_rows.append({
+                            "Ticker": sym,
+                            "SA_Name": str(it.get("n") or "").strip() or None,
+                            "Live_Price": float(p_num) if pd.notnull(p_num) else None,
+                            "Live_Chg": f"{float(c_num):+.2f}%" if pd.notnull(c_num) else "0.00%",
+                            "Live_MCap": pd.to_numeric(it.get("marketCap"), errors="coerce"),
+                            "Live_PE": pd.to_numeric(it.get("peRatio"), errors="coerce"),
+                            "Live_PB": pd.to_numeric(it.get("pbRatio"), errors="coerce"),
+                            "SA_YTD": pd.to_numeric(it.get("trYTD"), errors="coerce"),
+                            "SA_Vol": pd.to_numeric(it.get("volume"), errors="coerce"),
+                            "Live_Div": pd.to_numeric(it.get("dps"), errors="coerce"),
+                            "Live_Yld": pd.to_numeric(it.get("dividendYield"), errors="coerce"),
+                        })
+                    if api_rows:
+                        merged_out = pd.DataFrame(api_rows).drop_duplicates("Ticker")
+        except Exception:
+            pass
 
     for suffix in ["", "valuation/", "dividends/", "performance/", "price/"]:
         url = f"https://stockanalysis.com/list/{sa_slug}/{suffix}"
@@ -626,9 +693,10 @@ def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
                 continue
 
             sub = pd.DataFrame()
-            sub["Ticker"] = sa_df[sym_col].astype(str).str.strip().str.upper()
+            sub["Ticker"] = sa_df[sym_col].astype(str).str.strip().str.upper().replace({"CARB": "CRBC"})
 
             name_col = next((c for c in sa_df.columns if "company" in str(c).lower() or "name" in str(c).lower()), None)
+            mcap_col = next((c for c in sa_df.columns if "market cap" in str(c).lower()), None)
             pe_col = next((c for c in sa_df.columns if "pe" in str(c).lower() or "p/e" in str(c).lower()), None)
             pb_col = next((c for c in sa_df.columns if "pb" in str(c).lower() or "p/b" in str(c).lower()), None)
             ytd_col = next((c for c in sa_df.columns if "ytd" in str(c).lower()), None)
@@ -636,8 +704,19 @@ def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
             div_col = next((c for c in sa_df.columns if "annual dividend" in str(c).lower() or "dividend" in str(c).lower()), None)
             yld_col = next((c for c in sa_df.columns if "yield" in str(c).lower()), None)
 
+            def _parse_sa_mcap(val):
+                s = re.sub(r"[^0-9.TBMK]", "", str(val).upper())
+                m = re.match(r"^([\d.]+)([TBMK]?)$", s)
+                if not m:
+                    return None
+                num = float(m.group(1))
+                mult = {"T": 1e12, "B": 1e9, "M": 1e6, "K": 1e3}.get(m.group(2), 1.0)
+                return num * mult
+
             if name_col:
                 sub["SA_Name"] = sa_df[name_col].astype(str).str.strip()
+            if mcap_col:
+                sub["Live_MCap"] = sa_df[mcap_col].apply(_parse_sa_mcap)
             if pe_col:
                 sub["Live_PE"] = pd.to_numeric(sa_df[pe_col], errors="coerce")
             if pb_col:
@@ -745,6 +824,8 @@ def load_market_table():
 
     df["P/E"] = df["Live_PE"].fillna(calc_pe) if "Live_PE" in df.columns else calc_pe
     df["P/B"] = df["Live_PB"].fillna(calc_pb) if "Live_PB" in df.columns else calc_pb
+    df["Market_Cap_num"] = df["Live_MCap"] if "Live_MCap" in df.columns else None
+
 
     # Fast local merge from nse_dividends_backup.csv (zero extra network requests)
     df["Dividend"] = None
@@ -809,7 +890,6 @@ AFX_EXCHANGE_SLUGS = {
     "BSE": "bse",
     "MSE": "mse",
     "ZSE": "zse",
-    "JSE": "jse",
 }
 def _apply_african_fundamentals_csv(df: pd.DataFrame, ex_code: str) -> pd.DataFrame:
     if df is None or df.empty or not os.path.exists("african_fundamentals.csv"):
@@ -1010,6 +1090,18 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                 sector_col = next((c for c in df.columns if "sector" in str(c).lower()), None)
                 df["Sector"] = df[sector_col].astype(str).str.strip().replace({"nan": "Other", "": "Other"}) if sector_col else "Other"
 
+                def _parse_af_mcap_cell(val):
+                    s = re.sub(r"[^0-9.TBMK]", "", str(val).upper())
+                    m = re.match(r"^([\d.]+)([TBMK]?)$", s)
+                    if not m:
+                        return None
+                    mult = {"T": 1e12, "B": 1e9, "M": 1e6, "K": 1e3}.get(m.group(2), 1.0)
+                    return float(m.group(1)) * mult
+
+                af_mcap_col = next((c for c in df.columns if "market cap" in str(c).lower() or "mcap" in str(c).lower()), None)
+                df["AF_MCap"] = df[af_mcap_col].apply(_parse_af_mcap_cell) if af_mcap_col else None
+                df["Market_Cap_num"] = df["AF_MCap"]
+
                 for col in ["P/E", "P/B", "Dividend", "Div Yield (%)"]:
                     df[col] = None
 
@@ -1025,6 +1117,8 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                             df["Dividend"] = df["Live_Div"]
                         if "Live_Yld" in df.columns:
                             df["Div Yield (%)"] = df["Live_Yld"]
+                        if "Live_MCap" in df.columns:
+                            df["Market_Cap_num"] = df["Live_MCap"].fillna(df["AF_MCap"])
 
                     # Append any additional tickers listed on StockAnalysis that were missing from African Financials
                     try:
@@ -1156,13 +1250,42 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                         df[col] = None
                     val_df = load_live_valuations(sa_list)
                     if not val_df.empty:
-                        extra_cols = ["Ticker"] + [c for c in ["SA_YTD", "SA_Vol"] if c in val_df.columns]
+                        # Append any tickers beyond the 100-row HTML table from the full JSON screener
+                        missing_from_html = val_df[~val_df["Ticker"].isin(df["Ticker"])].copy()
+                        if not missing_from_html.empty and "SA_Name" in missing_from_html.columns:
+                            extra_jse = pd.DataFrame({
+                                "Ticker": missing_from_html["Ticker"],
+                                "Full Name": missing_from_html["SA_Name"].fillna(missing_from_html["Ticker"]),
+                                "Sector": missing_from_html["SA_Name"].fillna("").apply(_infer_sector),
+                                "Currency": ex_curr,
+                                "Price_num": pd.to_numeric(missing_from_html.get("Live_Price"), errors="coerce"),
+                                "Change": missing_from_html.get("Live_Chg", "0.00%"),
+                                "YTD (%)": pd.to_numeric(missing_from_html.get("SA_YTD"), errors="coerce"),
+                                "Volume_num": pd.to_numeric(missing_from_html.get("SA_Vol"), errors="coerce"),
+                                "P/E": pd.to_numeric(missing_from_html.get("Live_PE"), errors="coerce"),
+                                "P/B": pd.to_numeric(missing_from_html.get("Live_PB"), errors="coerce"),
+                                "Dividend": pd.to_numeric(missing_from_html.get("Live_Div"), errors="coerce"),
+                                "Div Yield (%)": pd.to_numeric(missing_from_html.get("Live_Yld"), errors="coerce"),
+                            })
+                            df = pd.concat([df, extra_jse], ignore_index=True)
+
+                        extra_cols = ["Ticker"] + [c for c in ["SA_YTD", "SA_Vol", "Live_MCap", "Live_PE", "Live_PB", "Live_Div", "Live_Yld"] if c in val_df.columns]
                         if len(extra_cols) > 1:
                             df = pd.merge(df, val_df[extra_cols].drop_duplicates("Ticker"), on="Ticker", how="left")
                             if "SA_YTD" in df.columns:
-                                df["YTD (%)"] = pd.to_numeric(df["SA_YTD"], errors="coerce")
+                                df["YTD (%)"] = pd.to_numeric(df["YTD (%)"], errors="coerce").fillna(pd.to_numeric(df["SA_YTD"], errors="coerce"))
                             if "SA_Vol" in df.columns:
                                 df["Volume_num"] = df["Volume_num"].fillna(df["SA_Vol"])
+                            if "Live_MCap" in df.columns:
+                                df["Market_Cap_num"] = df["Live_MCap"]
+                            if "Live_PE" in df.columns:
+                                df["P/E"] = df["P/E"].fillna(df["Live_PE"])
+                            if "Live_PB" in df.columns:
+                                df["P/B"] = df["P/B"].fillna(df["Live_PB"])
+                            if "Live_Div" in df.columns:
+                                df["Dividend"] = df["Dividend"].fillna(df["Live_Div"])
+                            if "Live_Yld" in df.columns:
+                                df["Div Yield (%)"] = df["Div Yield (%)"].fillna(df["Live_Yld"])
                     if ex_code.upper() in YF_EXCHANGE_SUFFIXES:
                         yf_df = enrich_ytd_vol_from_yf(tuple(df["Ticker"].tolist()), ex_code)
                         if not yf_df.empty:
@@ -1258,6 +1381,7 @@ def _bootstrap_from_browser_storage():
             if isinstance(parsed, dict):
                 if parsed.get("p") and not st.session_state.get("portfolio"):
                     st.session_state.portfolio = parsed["p"]
+                prev_hist_len = len(st.session_state.get("val_history", []))
                 ls_hist = parsed.get("h", [])
                 if ls_hist:
                     merged_by_date = {x["Date"]: x for x in ls_hist if "Date" in x}
@@ -1269,7 +1393,8 @@ def _bootstrap_from_browser_storage():
                     st.session_state["tx_history"] = parsed["t"]
                 if st.session_state.get("portfolio"):
                     save_portfolio(st.session_state.portfolio)
-                    st.rerun()
+                    if len(st.session_state.get("val_history", [])) > prev_hist_len or parsed.get("p"):
+                        st.rerun()
         except Exception:
             pass
 
@@ -1312,20 +1437,24 @@ def load_saved_portfolio():
     return items
 
 def save_portfolio(data):
-    _sync_to_browser_storage(
-        data,
-        st.session_state.get("val_history", []),
-        st.session_state.get("tx_history", []),
-    )
+    if st.session_state.get("_ls_bootstrapped"):
+        _sync_to_browser_storage(
+            data,
+            st.session_state.get("val_history", []),
+            st.session_state.get("tx_history", []),
+        )
     if not data:
-        if "p" in st.query_params:
-            del st.query_params["p"]
+        for qk in ["p", "d"]:
+            if qk in st.query_params:
+                del st.query_params[qk]
         return
     encoded = ",".join(
         f"{item['Ticker']}:{item.get('Exchange', 'NSE')}:{item['Shares']:g}:{item['Buy_Price']:g}"
         for item in data
     )
     st.query_params["p"] = encoded
+    if "d" not in st.query_params:
+        st.query_params["d"] = pd.Timestamp.today().strftime("%Y-%m-%d")
 
 HISTORY_FILE = "nse_price_history.csv"
 
@@ -1611,7 +1740,7 @@ try:
         st.plotly_chart(
             fig_movers,
             width="stretch",
-            config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False}
+            config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
         )
 
     st.divider()
@@ -1899,7 +2028,7 @@ try:
         st.plotly_chart(
             fig_hist,
             width="stretch",
-            config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False}
+            config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
         )
     else:
         horizon_order = ["1W", "1M", "3M", "6M", "6MO", "YTD", "1Y", "1YR"]
@@ -2028,7 +2157,10 @@ try:
     MAX_PB = 1.0
 
     # Tier 1: All profitable stocks with BOTH P/E > 0 and P/B > 0 (ranked by P/E * P/B Graham Multiple)
+    # Tier 1: All actively traded profitable stocks with BOTH P/E > 0 and P/B > 0
+    active_mask = df["Volume_num"].fillna(0) > 0 if "Volume_num" in df.columns else True
     both_df = df[
+        active_mask &
         (df["P/E"].notna()) & (df["P/E"] > 0) &
         (df["P/B"].notna()) & (df["P/B"] > 0)
     ].copy()
@@ -2059,11 +2191,12 @@ try:
         top5_val.insert(0, "Rank", list(range(1, len(top5_val) + 1)))
 
         top5_cols = [
-            c for c in ["Rank", "Ticker", "Full Name", "Exchange", "Country", "Sector", "Price_num", "Change", "P/E", "P/B", "Dividend", "Div Yield (%)", "YTD (%)"]
-            if c in top5_val.columns
+            c for c in ["Rank", "Ticker", "Full Name", "Exchange", "Country", "Sector", "Currency", "Price_num", "Change", "P/E", "P/B", "Dividend", "Div Yield (%)", "YTD (%)"]
+            if c in top5_val.columns and (c != "Currency" or ex_code == "GLOBAL")
         ]
+        clean_t5 = top5_val[top5_cols].astype(object).where(pd.notnull(top5_val[top5_cols]), pd.NA)
         styled_top5 = (
-            top5_val[top5_cols]
+            clean_t5
             .style.map(color_pos_neg, subset=["Change", "YTD (%)"])
             .format(na_rep="—", subset=[c for c in ["P/E", "P/B", "Dividend", "Div Yield (%)"] if c in top5_cols])
         )
@@ -2072,12 +2205,12 @@ try:
         ev_t5 = st.dataframe(
             styled_top5,
             width="stretch",
-            hide_index=True,
             on_select="rerun",
             selection_mode="single-row",
             key=f"top5_tbl_sel_{st.session_state['_tbl_v_t5']}",
             height=(len(top5_val) + 1) * 35 + 3,
             column_config={
+                "_index": None,
                 "Price_num": st.column_config.NumberColumn(f"Price ({curr if ex_code != 'GLOBAL' else 'Local'})", format=p_fmt_t5),
                 "P/E": st.column_config.NumberColumn("P/E Ratio", format="%.2fx"),
                 "P/B": st.column_config.NumberColumn("P/B Ratio", format="%.2fx"),
@@ -2148,13 +2281,20 @@ try:
         if total_kes <= 0:
             return
         today_s = pd.Timestamp.today().strftime("%Y-%m-%d")
+        start_d = st.query_params.get("d", today_s)
         hist = [x for x in st.session_state["val_history"] if x.get("Date") != today_s]
+        if start_d < today_s and not any(x.get("Date") == start_d for x in hist):
+            hist.append({
+                "Date": start_d,
+                "Value_KES": round(float(cost_kes), 2),
+                "Cost_KES": round(float(cost_kes), 2),
+            })
         hist.append({
             "Date": today_s,
             "Value_KES": round(float(total_kes), 2),
             "Cost_KES": round(float(cost_kes), 2),
         })
-        st.session_state["val_history"] = hist
+        st.session_state["val_history"] = sorted(hist, key=lambda d: d["Date"])
 
     ex_country_map = {
         "NSE": "Kenya", "NGX": "Nigeria", "GSE": "Ghana",
@@ -2366,30 +2506,41 @@ try:
                 day_chg_pct = pd.to_numeric(str(cache_hit.get("Change", "0")).replace("%", "").replace("+", "").strip(), errors="coerce")
                 day_chg_pct = float(day_chg_pct) if pd.notnull(day_chg_pct) else 0.0
                 div_ps = cache_hit.get("Dividend", 0.0)
-            elif t_ex == "GLOBAL":
-                g_df = load_global_market((f"{t_sym} — {t_sym} (Global | Global)",))
-                if not g_df.empty:
-                    r = g_df.iloc[0]
-                    cur_price = float(r["Price_num"])
-                    full_name = r["Full Name"]
-                    sector = r.get("Sector", "Global Equities")
-                    item_curr = r.get("Currency", "USD")
+            else:
+                # Auto-hydrate cross-exchange holdings from their home exchange feed so prices & sectors never reset
+                global_ex_set = {"GLOBAL", "NASDAQ", "NYSE", "LSE", "XETRA", "EURONEXT PARIS", "TSE", "TSX"}
+                if t_ex.upper() in global_ex_set:
+                    src_df = load_global_universe()
+                elif t_ex.upper() == "NSE":
+                    src_df = load_market_table().assign(Currency="KES")
+                else:
+                    ex_meta = next((v for v in EXCHANGES.values() if v["code"] == t_ex.upper()), None)
+                    src_df = (
+                        load_african_exchange(ex_meta["af_url"], ex_meta["af_prefix"], ex_meta["currency"], t_ex.upper(), ex_meta.get("sa_list", ""))
+                        if ex_meta else pd.DataFrame()
+                    )
+
+                hit_df = src_df[src_df["Ticker"] == t_sym] if not src_df.empty else pd.DataFrame()
+                if not hit_df.empty:
+                    r = hit_df.iloc[0]
+                    cur_price = float(r["Price_num"]) if pd.notnull(r.get("Price_num")) else item.get("Last_Price", item["Buy_Price"])
+                    full_name = r.get("Full Name", t_sym)
+                    sector = r.get("Sector") or _infer_sector(full_name)
+                    item_curr = r.get("Currency") or EX_CODE_TO_CURRENCY.get(t_ex.upper(), "USD")
                     day_chg_pct = pd.to_numeric(str(r.get("Change", "0")).replace("%", "").replace("+", "").strip(), errors="coerce")
                     day_chg_pct = float(day_chg_pct) if pd.notnull(day_chg_pct) else 0.0
-                    div_ps = float(r["Dividend"]) if pd.notnull(r.get("Dividend")) else 0.0
+                    div_ps = float(r["Dividend"]) if "Dividend" in r and pd.notnull(r["Dividend"]) else 0.0
+                    st.session_state["market_cache"][f"{t_ex}:{t_sym}"] = {
+                        "Full Name": full_name, "Sector": sector, "Currency": item_curr,
+                        "Price_num": cur_price, "Change": r.get("Change", "0"), "Dividend": div_ps,
+                    }
                 else:
                     cur_price = item.get("Last_Price", item["Buy_Price"])
                     full_name = item.get("Full Name", t_sym)
-                    sector = item.get("Sector", "Global Equities")
-                    item_curr = item.get("Currency", "USD")
+                    raw_sec = item.get("Sector", "Other")
+                    sector = _infer_sector(full_name) if not raw_sec or raw_sec == "Other" else raw_sec
+                    item_curr = EX_CODE_TO_CURRENCY.get(t_ex.upper(), item.get("Currency", "USD"))
                     day_chg_pct, div_ps = 0.0, 0.0
-            else:
-                cur_price = item.get("Last_Price", item["Buy_Price"])
-                full_name = item.get("Full Name", t_sym)
-                raw_sec = item.get("Sector", "Other")
-                sector = _infer_sector(full_name) if not raw_sec or raw_sec == "Other" else raw_sec
-                item_curr = EX_CODE_TO_CURRENCY.get(t_ex.upper(), item.get("Currency", "USD"))
-                day_chg_pct, div_ps = 0.0, 0.0
 
             fx_mult = fx_to_kes.get(item_curr, 1.0)
             if t_ex.upper() == "ZSE" and item_curr == "ZWG":
@@ -2437,6 +2588,8 @@ try:
         total_est_div_disp = port_df[div_col_disp].sum()
 
         port_df["Allocation (%)"] = (port_df["Value (KES)"] / total_val_kes * 100) if total_val_kes > 0 else 0.0
+        port_df = port_df.reset_index(drop=True)
+        port_df.insert(0, "No.", range(1, len(port_df) + 1))
 
         pk1, pk2, pk3, pk4 = st.columns(4)
         pk1.metric(f"Total Portfolio ({disp_curr})", f"{disp_curr} {total_val_disp:,.2f}")
@@ -2444,7 +2597,7 @@ try:
         pk3.metric("Total Return (P&L)", f"{total_return_pct:+.2f}%", delta=f"{disp_curr} {total_pnl_disp:+,.2f}")
         pk4.metric(f"Est. Annual Div ({disp_curr})", f"{disp_curr} {total_est_div_disp:,.2f}")
 
-        show_p_cols = ["Ticker", "Exchange", "Country", "Company Name", "Sector", "Currency", "Shares", "Buy Price", "Current Price", val_col_disp, "Allocation (%)", "Total Return (%)", div_col_disp]
+        show_p_cols = ["No.", "Ticker", "Exchange", "Country", "Company Name", "Sector", "Currency", "Shares", "Buy Price", "Current Price", val_col_disp, "Allocation (%)", "Total Return (%)", div_col_disp]
         styled_port = (
             port_df[show_p_cols]
             .style.map(color_pos_neg, subset=["Total Return (%)"])
@@ -2453,12 +2606,12 @@ try:
         ev_port = st.dataframe(
             styled_port,
             width="stretch",
-            hide_index=True,
             on_select="rerun",
             selection_mode="single-row",
             key=f"port_tbl_sel_{st.session_state['_tbl_v_port']}",
             height=(len(port_df) + 1) * 35 + 3,
             column_config={
+                "_index": None,
                 "Shares": st.column_config.NumberColumn("Shares", format="%.2f"),
                 "Buy Price": st.column_config.NumberColumn("Buy (Local)", format="%.2f"),
                 "Current Price": st.column_config.NumberColumn("Price (Local)", format="%.2f"),
@@ -2603,29 +2756,34 @@ try:
                         y="Value_Disp",
                         markers=True,
                         title=f"Portfolio Value Trend ({pt_tf} — {disp_curr})",
-                        labels={"Value_Disp": f"Market Value ({disp_curr})", "Date": ""}
+                        labels={"Value_Disp": f"Value ({disp_curr})", "Date": ""}
                     )
                     fig_ptrend.update_traces(
+                        name=f"Market Value ({disp_curr})",
+                        showlegend=True,
                         line=dict(color="#059669", width=2.5),
                         marker=dict(size=7, color="#059669"),
                         fillcolor="rgba(5, 150, 105, 0.14)",
-                        hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Value: {disp_curr} %{{y:,.2f}}<extra></extra>"
+                        hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Market Value: {disp_curr} %{{y:,.2f}}<extra></extra>"
                     )
                     if "Cost_Disp" in p_hist_df.columns:
                         fig_ptrend.add_scatter(
                             x=p_hist_df["Date"],
                             y=p_hist_df["Cost_Disp"],
-                            mode="lines",
+                            mode="lines+markers",
                             name=f"Invested Cost ({disp_curr})",
-                            line=dict(color="#1E3A8A", width=1.8, dash="dash"),
-                            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Cost Basis: {disp_curr} %{{y:,.2f}}<extra></extra>"
+                            line=dict(color="#EAB308", width=2.3),
+                            marker=dict(size=6, color="#EAB308"),
+                            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Invested Cost: {disp_curr} %{{y:,.2f}}<extra></extra>"
                         )
-                    day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
+
                     x_cfg = dict(tickformat="%b %d, %Y", tickfont=dict(color="#0F172A", size=10))
-                    if day_span <= 14:
-                        x_cfg["dtick"] = 86400000.0
+                    day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
+                    if day_span <= 10:
+                        x_cfg["tickmode"] = "array"
+                        x_cfg["tickvals"] = pd.date_range(p_hist_df["Date"].min(), p_hist_df["Date"].max(), freq="D").tolist()
                     else:
-                        x_cfg["nticks"] = 6
+                        x_cfg["nticks"] = 7
 
                     fig_ptrend.update_layout(
                         template="plotly_white",
@@ -2635,12 +2793,12 @@ try:
                         font=dict(color="#0F172A", size=11),
                         title=dict(text=f"Portfolio Value Trend ({pt_tf} — {disp_curr})", font=dict(color="#0F172A", size=14), x=0.02),
                         legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
-                        yaxis=dict(tickprefix=f"{disp_curr} ", tickfont=dict(color="#0F172A", size=10)),
+                        yaxis=dict(title=f"Value ({disp_curr})", tickprefix=f"{disp_curr} ", tickfont=dict(color="#0F172A", size=10)),
                         xaxis=x_cfg,
-                        height=330,
-                        margin=dict(l=14, r=18, t=52, b=35)
+                        height=350,
+                        margin=dict(l=18, r=28, t=58, b=40)
                     )
-                    st.plotly_chart(fig_ptrend, width="stretch", config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False})
+                    st.plotly_chart(fig_ptrend, width="stretch", config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False})
             except Exception:
                 pass
 
@@ -2803,7 +2961,46 @@ try:
         with cb_col3:
             st.checkbox("Dividend payers only", key="filter_dividends")
 
+    if ex_code == "GLOBAL":
+        sort_col1, g_curr_col, _ = st.columns([1.4, 1.1, 1.5])
+        with g_curr_col:
+            global_disp_curr = st.selectbox(
+                "Global Currency:",
+                options=["USD", "Local Currency", "KES", "EUR", "GBP"],
+                index=0,
+                key="global_screener_curr"
+            )
+    else:
+        sort_col1, _ = st.columns([1.4, 2.6])
+        global_disp_curr = "Local Currency"
+
+    with sort_col1:
+        screener_sort = st.selectbox(
+            "Sort Screener By:",
+            options=[
+                "Market Cap (Largest → Smallest)",
+                "Market Cap (Smallest → Largest)",
+                "YTD Return (Highest → Lowest)",
+                "Price (Highest → Lowest)",
+                "P/E Ratio (Lowest → Highest)",
+                "Div Yield (Highest → Lowest)",
+            ],
+            index=0,
+            key="screener_sort_by"
+        )
+
     filtered_df = df.copy()
+    active_scr_curr = curr if ex_code != "GLOBAL" else ("" if global_disp_curr == "Local Currency" else global_disp_curr)
+    if ex_code == "GLOBAL" and global_disp_curr != "Local Currency" and "Currency" in filtered_df.columns:
+        fx_kes_map = get_fx_rates_to_kes()
+        target_kes_rate = fx_kes_map.get(global_disp_curr, 130.0)
+        conv_mult = filtered_df["Currency"].map(lambda c: fx_kes_map.get(str(c), 130.0) / target_kes_rate)
+        filtered_df["Price_num"] = pd.to_numeric(filtered_df["Price_num"], errors="coerce") * conv_mult
+        if "Market_Cap_num" in filtered_df.columns:
+            filtered_df["Market_Cap_num"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") * conv_mult
+        if "Dividend" in filtered_df.columns:
+            filtered_df["Dividend"] = pd.to_numeric(filtered_df["Dividend"], errors="coerce") * conv_mult
+        filtered_df["Currency"] = global_disp_curr
     if st.session_state.filter_stocks:
         chosen_tickers = [s.split(" — ")[0].strip() for s in st.session_state.filter_stocks]
         filtered_df = filtered_df[filtered_df["Ticker"].isin(chosen_tickers)]
@@ -2845,8 +3042,10 @@ try:
             st.cache_data.clear()
             st.rerun()
     with dl_col:
+        if "Market_Cap_num" in filtered_df.columns:
+            filtered_df["Market_Cap_M"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") / 1e6
         export_cols = [
-            c for c in ["Ticker", "Full Name", "Sector", "Currency", "Price_num", "Change", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
+            c for c in ["Ticker", "Full Name", "Sector", "Currency", "Price_num", "Market_Cap_M", "Change", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
             if c in filtered_df.columns
         ]
         st.download_button(
@@ -2857,32 +3056,53 @@ try:
             width="stretch"
         )
 
+    sort_map = {
+        "Market Cap (Largest → Smallest)": ("Market_Cap_num", False),
+        "Market Cap (Smallest → Largest)": ("Market_Cap_num", True),
+        "YTD Return (Highest → Lowest)": ("YTD (%)", False),
+        "Price (Highest → Lowest)": ("Price_num", False),
+        "P/E Ratio (Lowest → Highest)": ("P/E", True),
+        "Div Yield (Highest → Lowest)": ("Div Yield (%)", False),
+    }
+    if screener_sort in sort_map and sort_map[screener_sort][0] in filtered_df.columns:
+        s_col, s_asc = sort_map[screener_sort]
+        filtered_df = filtered_df.sort_values(by=s_col, ascending=s_asc, na_position="last")
+
+    if "Market_Cap_num" in filtered_df.columns:
+        filtered_df["Market_Cap_M"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") / 1e6
+
     base_cols = ["Ticker", "Full Name"]
     if ex_code == "GLOBAL":
         base_cols += ["Exchange", "Country"]
     base_cols.append("Sector")
     if ex_code == "GLOBAL":
         base_cols.append("Currency")
-    base_cols += ["Price_num", "Change", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
+    base_cols += ["Price_num", "Market_Cap_M", "Change", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
 
-    display_cols = [c for c in base_cols if c in filtered_df.columns]
-    price_fmt = "%.2f" if ex_code == "GLOBAL" else f"{curr} %.2f"
-    div_fmt = "%.2f" if ex_code == "GLOBAL" else f"{curr} %.2f"
+    screener_view = filtered_df.reset_index(drop=True).copy()
+    screener_view.insert(0, "No.", range(1, len(screener_view) + 1))
+
+    display_cols = ["No."] + [c for c in base_cols if c in screener_view.columns]
+    curr_hdr = active_scr_curr if active_scr_curr else "Local"
+    curr_pfx = f"{active_scr_curr} " if active_scr_curr else ""
+    mcap_lbl = f"Market Cap ({curr_hdr} M)"
 
     color_cols = [c for c in ["Change", "YTD (%)"] if c in display_cols]
     num_fmt_dict = {
-        "Price_num": f"{curr} {{:,.2f}}" if ex_code != "GLOBAL" else "{:,.2f}",
+        "Price_num": f"{curr_pfx}{{:,.2f}}",
+        "Market_Cap_M": f"{curr_pfx}{{:,.2f}}M",
         "YTD (%)": "{:+.2f}%",
         "Volume_num": "{:,.0f}",
         "P/E": "{:.2f}x",
         "P/B": "{:.2f}x",
-        "Dividend": f"{curr} {{:,.2f}}" if ex_code != "GLOBAL" else "{:,.2f}",
+        "Dividend": f"{curr_pfx}{{:,.2f}}",
         "Div Yield (%)": "{:.2f}%",
     }
     active_fmt = {k: v for k, v in num_fmt_dict.items() if k in display_cols}
 
+    clean_view = screener_view[display_cols].astype(object).where(pd.notnull(screener_view[display_cols]), pd.NA)
     styled_full_df = (
-        filtered_df[display_cols]
+        clean_view
         .style.map(color_pos_neg, subset=color_cols)
         .format(active_fmt, na_rep="—")
     )
@@ -2890,27 +3110,30 @@ try:
     ev_scr = st.dataframe(
         styled_full_df,
         width="stretch",
-        hide_index=True,
         on_select="rerun",
         selection_mode="single-row",
         key=f"screener_tbl_sel_{st.session_state['_tbl_v_scr']}",
-        height=(len(filtered_df) + 1) * 35 + 3,
+        height=(len(screener_view) + 1) * 35 + 3,
         column_config={
-            "Price_num": st.column_config.NumberColumn(f"Price ({curr if ex_code != 'GLOBAL' else 'Local'})"),
+            "_index": None,
+            "No.": st.column_config.NumberColumn("No.", format="%d", width="small"),
+            "Price_num": st.column_config.NumberColumn(f"Price ({curr_hdr})"),
+            "Market_Cap_M": st.column_config.NumberColumn(mcap_lbl),
             "YTD (%)": st.column_config.NumberColumn("YTD (%)"),
             "Volume_num": st.column_config.NumberColumn("Volume"),
             "P/E": st.column_config.NumberColumn("P/E Ratio"),
             "P/B": st.column_config.NumberColumn("P/B Ratio"),
-            "Dividend": st.column_config.NumberColumn(f"Dividend ({curr if ex_code != 'GLOBAL' else 'Local'})"),
+            "Dividend": st.column_config.NumberColumn(f"Dividend ({curr_hdr})"),
             "Div Yield (%)": st.column_config.NumberColumn("Div Yield"),
         },
     )
+
     scr_rows = ev_scr.selection.rows if ev_scr and hasattr(ev_scr, "selection") else []
     if scr_rows and st.session_state.get("_last_scr_click") != (ex_code, st.session_state["_tbl_v_scr"], scr_rows[0]):
         st.session_state["_last_scr_click"] = (ex_code, st.session_state["_tbl_v_scr"], scr_rows[0])
         st.session_state["_tbl_v_t5"] += 1
         st.session_state["_tbl_v_port"] += 1
-        st.session_state["_pending_ticker"] = filtered_df.iloc[scr_rows[0]]["Ticker"]
+        st.session_state["_pending_ticker"] = screener_view.iloc[scr_rows[0]]["Ticker"]
         st.rerun()
     st.divider()
     st.caption("Data sourced from AfricanFinancials.com, StockAnalysis.com, afx.kwayisi.org & Finance.Yahoo.com. Prices may be delayed. For informational purposes only—not investment advice.")
