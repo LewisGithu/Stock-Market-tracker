@@ -1222,12 +1222,21 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                 vol_c = next((c for c in sa_df.columns if "volume" in str(c).lower()), None)
                                 if sym_c:
                                     existing_base = {str(x).split(".")[0].strip().upper() for x in df["Ticker"]}
-                                    existing_t6 = {b[:6] for b in existing_base}
+                                    existing_t6 = {b[:6] for b in existing_base if len(b) >= 5}
+                                    existing_t4 = {b[:4] for b in existing_base if len(b) >= 4}
+                                    existing_names = df["Full Name"].dropna().astype(str).tolist()
                                     extra_rows = []
                                     for _, sr in sa_df.iterrows():
                                         raw_sym = str(sr[sym_c]).strip().upper()
                                         base_sym = raw_sym.split(".")[0].strip()
-                                        if not base_sym or base_sym in existing_base or base_sym[:6] in existing_t6:
+                                        full_n = str(sr[nam_c]).strip()
+                                        if (
+                                            not base_sym
+                                            or base_sym in existing_base
+                                            or base_sym[:6] in existing_t6
+                                            or base_sym[:4] in existing_t4
+                                            or bool(get_close_matches(full_n, existing_names, n=1, cutoff=0.72))
+                                        ):
                                             continue
                                         p_val = pd.to_numeric(re.sub(r"[^\d.]", "", str(sr[prc_c])), errors="coerce") if prc_c else None
                                         if pd.isna(p_val) or float(p_val) <= 0:
@@ -1249,8 +1258,8 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                             "Dividend": None,
                                             "Div Yield (%)": None,
                                         })
-                                        existing_base.add(base_sym)
-                                        existing_t6.add(base_sym[:6])
+                                        existing_names.append(full_n)
+                                        existing_t4.add(base_sym[:4])
                                     if extra_rows:
                                         extra_df = pd.DataFrame(extra_rows)
                                         if not val_df.empty:
@@ -3081,18 +3090,15 @@ try:
         with cb_col3:
             st.checkbox("Dividend payers only", key="filter_dividends")
 
-    if ex_code == "GLOBAL":
-        sort_col1, g_curr_col, _ = st.columns([1.4, 1.1, 1.5])
-        with g_curr_col:
-            global_disp_curr = st.selectbox(
-                "Global Currency:",
-                options=["USD", "Local Currency", "KES", "EUR", "GBP"],
-                index=0,
-                key="global_screener_curr"
-            )
-    else:
-        sort_col1, _ = st.columns([1.4, 2.6])
-        global_disp_curr = "Local Currency"
+    sort_col1, g_curr_col, _ = st.columns([1.4, 1.1, 1.5])
+    scr_curr_opts = ["Local Currency", "USD", "KES", "ZAR", "NGN", "GHS", "TZS", "UGX", "ZMW", "BWP", "MUR", "MWK", "EGP", "MAD", "ZWG", "EUR", "GBP"]
+    with g_curr_col:
+        scr_disp_curr = st.selectbox(
+            "Screener Currency:",
+            options=scr_curr_opts,
+            index=1 if ex_code == "GLOBAL" else 0,
+            key=f"screener_curr_sel_{ex_code}"
+        )
 
     with sort_col1:
         screener_sort = st.selectbox(
@@ -3110,17 +3116,27 @@ try:
         )
 
     filtered_df = df.copy()
-    active_scr_curr = curr if ex_code != "GLOBAL" else ("" if global_disp_curr == "Local Currency" else global_disp_curr)
-    if ex_code == "GLOBAL" and global_disp_curr != "Local Currency" and "Currency" in filtered_df.columns:
+    is_local_scr = (scr_disp_curr == "Local Currency") or (ex_code != "GLOBAL" and scr_disp_curr == curr and ex_code not in {"VFEX", "ZSE"})
+    active_scr_curr = (curr if ex_code != "GLOBAL" else "") if is_local_scr else scr_disp_curr
+
+    if not is_local_scr:
         fx_kes_map = get_fx_rates_to_kes()
-        target_kes_rate = fx_kes_map.get(global_disp_curr, 130.0)
-        conv_mult = filtered_df["Currency"].map(lambda c: fx_kes_map.get(str(c), 130.0) / target_kes_rate)
-        filtered_df["Price_num"] = pd.to_numeric(filtered_df["Price_num"], errors="coerce") * conv_mult
+        target_kes_rate = fx_kes_map.get(scr_disp_curr, 130.0)
+        if "Currency" in filtered_df.columns:
+            base_kes_series = filtered_df["Currency"].map(lambda c: fx_kes_map.get(str(c), 1.0))
+        else:
+            base_kes_series = pd.Series(fx_kes_map.get(curr, 1.0), index=filtered_df.index)
+
+        mcap_conv = base_kes_series / target_kes_rate
+        subunit_div = 100.0 if ex_code in {"VFEX", "ZSE"} else 1.0
+        price_conv = mcap_conv / subunit_div
+
+        filtered_df["Price_num"] = pd.to_numeric(filtered_df["Price_num"], errors="coerce") * price_conv
         if "Market_Cap_num" in filtered_df.columns:
-            filtered_df["Market_Cap_num"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") * conv_mult
+            filtered_df["Market_Cap_num"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") * mcap_conv
         if "Dividend" in filtered_df.columns:
-            filtered_df["Dividend"] = pd.to_numeric(filtered_df["Dividend"], errors="coerce") * conv_mult
-        filtered_df["Currency"] = global_disp_curr
+            filtered_df["Dividend"] = pd.to_numeric(filtered_df["Dividend"], errors="coerce") * price_conv
+        filtered_df["Currency"] = scr_disp_curr
     if st.session_state.filter_stocks:
         chosen_tickers = [s.split(" — ")[0].strip() for s in st.session_state.filter_stocks]
         filtered_df = filtered_df[filtered_df["Ticker"].isin(chosen_tickers)]
@@ -3203,8 +3219,8 @@ try:
     screener_view.insert(0, "No.", range(1, len(screener_view) + 1))
 
     display_cols = ["No."] + [c for c in base_cols if c in screener_view.columns]
-    curr_hdr = "USc" if ex_code == "VFEX" else (active_scr_curr if active_scr_curr else "Local")
-    curr_pfx = "USc " if ex_code == "VFEX" else (f"{active_scr_curr} " if active_scr_curr else "")
+    curr_hdr = "USc" if (ex_code == "VFEX" and is_local_scr) else (active_scr_curr if active_scr_curr else "Local")
+    curr_pfx = "USc " if (ex_code == "VFEX" and is_local_scr) else (f"{active_scr_curr} " if active_scr_curr else "")
     mcap_curr_hdr = active_scr_curr if active_scr_curr else "Local"
     mcap_curr_pfx = f"{active_scr_curr} " if active_scr_curr else ""
     mcap_lbl = f"Market Cap ({mcap_curr_hdr} M)"
