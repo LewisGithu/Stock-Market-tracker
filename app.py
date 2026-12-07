@@ -317,7 +317,7 @@ EXCHANGES = {
         "sa_quote": "zmse",
     },
     "🇿🇼 Victoria Falls Stock Exchange (VFEX — USD)": {
-        "code": "VFEX", "currency": "USD", "af_prefix": "vf",
+        "code": "VFEX", "currency": "USD", "af_prefix": "vx",
         "af_url": "https://africanfinancials.com/victoria-falls-stock-exchange-share-prices/",
         "sa_list": None,
         "sa_quote": None,
@@ -602,6 +602,73 @@ def enrich_african_fundamentals(tickers: tuple, afx_slug: str) -> pd.DataFrame:
         rows = list(pool.map(_one, tickers))
     return pd.DataFrame(rows)
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def enrich_missing_mcaps(tickers_prices: tuple, afx_slug: str, af_prefix: str = "") -> dict:
+    if (not afx_slug and not af_prefix) or not tickers_prices:
+        return {}
+    session = get_http_session()
+
+    def _parse_num_unit(raw_txt: str):
+        # Strip parenthesized currency codes anywhere (e.g. "(USD) 4B" or "(NGN) 4.9B" -> "4B")
+        s = re.sub(r"\([A-Za-z]{2,4}\)", " ", str(raw_txt)).strip()
+        m = re.search(r"([\d,.]+)\s*([TBMK]?)", s.upper())
+        if not m:
+            return None
+        try:
+            num = float(m.group(1).replace(",", ""))
+            mult = {"T": 1e12, "B": 1e9, "M": 1e6, "K": 1e3}.get(m.group(2), 1.0)
+            return num * mult if num > 0 else None
+        except ValueError:
+            return None
+
+    def _one_mcap(item):
+        t, prc, exact_url = item
+        mcap_v, shares_v = None, None
+        # 1. Try AFX Kwayisi quote page
+        if afx_slug:
+            metrics, _ = load_stock_details(t, afx_slug)
+            for k, v in metrics.items():
+                kl = k.rstrip(":").strip().lower()
+                if "market cap" in kl or "capitalization" in kl:
+                    mcap_v = _parse_num_unit(v)
+                elif "share" in kl or "issued" in kl:
+                    shares_v = _parse_num_unit(v)
+        # 2. Fallback to African Financials company profile page (e.g. /company/vx-omu/ -> "Market Cap (USD) 4B")
+        if mcap_v is None:
+            cand_urls = [exact_url] if exact_url else []
+            if af_prefix:
+                cand_urls += [
+                    f"https://africanfinancials.com/company/{af_prefix}-{t.lower()}/",
+                    f"https://africanfinancials.com/company/{t.lower()}-{af_prefix}/",
+                ]
+            for af_u in cand_urls:
+                try:
+                    r_af = session.get(af_u, timeout=8)
+                    if r_af.status_code != 200:
+                        continue
+                    soup_af = BeautifulSoup(r_af.text, "lxml")
+                    for el in soup_af.select("li, tr, p, div"):
+                        txt = el.get_text(" ", strip=True)
+                        if len(txt) > 140:
+                            continue
+                        low_t = txt.lower()
+                        if "market cap" in low_t and mcap_v is None:
+                            after = re.split(r"market\s*cap(?:italization)?\s*:?", txt, flags=re.I)[-1].strip()
+                            mcap_v = _parse_num_unit(after)
+                        elif ("issued shares" in low_t or "shares in issue" in low_t) and shares_v is None:
+                            after = re.split(r"shares(?:\s+in\s+issue)?\s*:?", txt, flags=re.I)[-1].strip()
+                            shares_v = _parse_num_unit(after)
+                    if mcap_v is not None or shares_v is not None:
+                        break
+                except Exception:
+                    continue
+        if mcap_v is None and shares_v and prc and prc > 0:
+            mcap_v = shares_v * float(prc)
+        return t, mcap_v
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        return {k: v for k, v in pool.map(_one_mcap, tickers_prices) if v and v > 0}
+
 def auto_match_ticker(company_name: str, fund_df: pd.DataFrame) -> str:
     clean = str(company_name).strip().upper()
     # 1. Exact ticker match (e.g., "ABSA", "KCB", "NSE")
@@ -653,7 +720,7 @@ def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
                     api_rows = []
                     for it in items:
                         raw_s = str(it.get("s", "")).strip()
-                        sym = (raw_s.split("/")[-1] if "/" in raw_s else raw_s).upper()
+                        sym = (raw_s.split("/")[-1] if "/" in raw_s else raw_s).split(".")[0].strip().upper()
                         if sym == "CARB":
                             sym = "CRBC"
                         if not sym:
@@ -693,8 +760,7 @@ def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
                 continue
 
             sub = pd.DataFrame()
-            sub["Ticker"] = sa_df[sym_col].astype(str).str.strip().str.upper().replace({"CARB": "CRBC"})
-
+            sub["Ticker"] = sa_df[sym_col].astype(str).str.split(".").str[0].str.strip().str.upper().replace({"CARB": "CRBC"})
             name_col = next((c for c in sa_df.columns if "company" in str(c).lower() or "name" in str(c).lower()), None)
             mcap_col = next((c for c in sa_df.columns if "market cap" in str(c).lower()), None)
             pe_col = next((c for c in sa_df.columns if "pe" in str(c).lower() or "p/e" in str(c).lower()), None)
@@ -927,22 +993,23 @@ def _apply_african_fundamentals_csv(df: pd.DataFrame, ex_code: str) -> pd.DataFr
             df["BVPS"] = df["_af_bvps"].fillna(df["_p_bvps"])
             merged_div = df["_af_div"].fillna(df["_p_div"])
 
+            unit_div = 100.0 if ex_code.upper() == "VFEX" else 1.0
             calc_pe = df.apply(
-                lambda r: round(r["Price_num"] / r["EPS"], 2)
+                lambda r: round((r["Price_num"] / unit_div) / r["EPS"], 2)
                 if pd.notnull(r.get("EPS")) and r["EPS"] > 0 and pd.notnull(r.get("Price_num")) else None,
                 axis=1
             )
             calc_pb = df.apply(
-                lambda r: round(r["Price_num"] / r["BVPS"], 2)
+                lambda r: round((r["Price_num"] / unit_div) / r["BVPS"], 2)
                 if pd.notnull(r.get("BVPS")) and r["BVPS"] > 0 and pd.notnull(r.get("Price_num")) else None,
                 axis=1
             )
             df["P/E"] = df["P/E"].fillna(calc_pe)
             df["P/B"] = df["P/B"].fillna(calc_pb)
-            df["Dividend"] = df["Dividend"].fillna(merged_div)
+            df["Dividend"] = df["Dividend"].fillna(merged_div * unit_div)
             df["Div Yield (%)"] = df.apply(
                 lambda r: round((r["Dividend"] / r["Price_num"]) * 100, 2)
-                if pd.notnull(r.get("Dividend")) and r["Dividend"] > 0 and pd.notnull(r.get("Price_num")) and r["Price_num"] > 0
+                if pd.notnull(r.get("Dividend")) and r["Dividend"] > 0 and pd.notnull(r["Price_num"]) and r["Price_num"] > 0
                 else r["Div Yield (%)"],
                 axis=1
             )
@@ -1059,9 +1126,14 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
 
                 soup = BeautifulSoup(resp.text, "lxml")
                 name_to_ticker = {}
+                name_to_url = {}
                 for a in soup.select("table a[href]"):
                     label = a.get_text(strip=True)
-                    href = a.get("href", "").strip("/").lower()
+                    raw_href = a.get("href", "").strip()
+                    if label and raw_href:
+                        full_u = raw_href if raw_href.startswith("http") else f"https://africanfinancials.com/{raw_href.lstrip('/')}"
+                        name_to_url[label] = full_u
+                    href = raw_href.strip("/").lower()
                     last_seg = href.split("/")[-1] if href else ""
                     if label and last_seg:
                         if last_seg.startswith(f"{af_prefix}-"):
@@ -1069,6 +1141,7 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                         elif last_seg.endswith(f"-{af_prefix}"):
                             name_to_ticker[label] = last_seg[: -(len(af_prefix) + 1)].upper()
 
+                df["_af_profile_url"] = df["Full Name"].map(name_to_url).fillna("")
                 df["Ticker"] = df["Full Name"].map(name_to_ticker).fillna(
                     df["Full Name"].str.split().str[0].str.upper()
                 )
@@ -1119,7 +1192,22 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                             df["Div Yield (%)"] = df["Live_Yld"]
                         if "Live_MCap" in df.columns:
                             df["Market_Cap_num"] = df["Live_MCap"].fillna(df["AF_MCap"])
-
+                        # Prefix (_t6, _t4) & company-name fuzzy match for truncated African Financials tickers
+                        if df["Market_Cap_num"].isna().any() and "Live_MCap" in val_df.columns:
+                            v_pref = val_df.dropna(subset=["Live_MCap"]).copy()
+                            v_pref["_t6"] = v_pref["Ticker"].astype(str).str.slice(0, 6)
+                            v_pref["_t4"] = v_pref["Ticker"].astype(str).str.slice(0, 4)
+                            p6_map = v_pref.drop_duplicates("_t6").set_index("_t6")["Live_MCap"].to_dict()
+                            p4_map = v_pref.drop_duplicates("_t4").set_index("_t4")["Live_MCap"].to_dict()
+                            df["Market_Cap_num"] = df["Market_Cap_num"].fillna(df["Ticker"].astype(str).str.slice(0, 6).map(p6_map))
+                            df["Market_Cap_num"] = df["Market_Cap_num"].fillna(df["Ticker"].astype(str).str.slice(0, 4).map(p4_map))
+                            if "SA_Name" in v_pref.columns and df["Market_Cap_num"].isna().any():
+                                sa_names_list = v_pref["SA_Name"].dropna().astype(str).tolist()
+                                sa_name_to_mcap = v_pref.dropna(subset=["SA_Name"]).drop_duplicates("SA_Name").set_index("SA_Name")["Live_MCap"].to_dict()
+                                for idx_r, r_miss in df[df["Market_Cap_num"].isna()].iterrows():
+                                    m_nm = get_close_matches(str(r_miss["Full Name"]), sa_names_list, n=1, cutoff=0.6)
+                                    if m_nm:
+                                        df.at[idx_r, "Market_Cap_num"] = sa_name_to_mcap[m_nm[0]]
                     # Append any additional tickers listed on StockAnalysis that were missing from African Financials
                     try:
                         sa_resp = session.get(f"https://stockanalysis.com/list/{sa_list}/", timeout=12)
@@ -1133,11 +1221,13 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                 chg_c = next((c for c in sa_df.columns if "change" in str(c).lower()), None)
                                 vol_c = next((c for c in sa_df.columns if "volume" in str(c).lower()), None)
                                 if sym_c:
-                                    existing_t6 = set(df["Ticker"].astype(str).str.slice(0, 6))
+                                    existing_base = {str(x).split(".")[0].strip().upper() for x in df["Ticker"]}
+                                    existing_t6 = {b[:6] for b in existing_base}
                                     extra_rows = []
                                     for _, sr in sa_df.iterrows():
-                                        st_sym = str(sr[sym_c]).strip().upper()
-                                        if not st_sym or st_sym[:6] in existing_t6:
+                                        raw_sym = str(sr[sym_c]).strip().upper()
+                                        base_sym = raw_sym.split(".")[0].strip()
+                                        if not base_sym or base_sym in existing_base or base_sym[:6] in existing_t6:
                                             continue
                                         p_val = pd.to_numeric(re.sub(r"[^\d.]", "", str(sr[prc_c])), errors="coerce") if prc_c else None
                                         if pd.isna(p_val) or float(p_val) <= 0:
@@ -1146,7 +1236,7 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                         v_val = pd.to_numeric(str(sr[vol_c]).replace(",", "").strip(), errors="coerce") if vol_c else None
                                         full_n = str(sr[nam_c]).strip()
                                         extra_rows.append({
-                                            "Ticker": st_sym,
+                                            "Ticker": base_sym,
                                             "Full Name": full_n,
                                             "Sector": _infer_sector(full_n),
                                             "Currency": ex_curr,
@@ -1159,18 +1249,46 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                             "Dividend": None,
                                             "Div Yield (%)": None,
                                         })
-                                        existing_t6.add(st_sym[:6])
+                                        existing_base.add(base_sym)
+                                        existing_t6.add(base_sym[:6])
                                     if extra_rows:
                                         extra_df = pd.DataFrame(extra_rows)
-                                        if not val_df.empty and "SA_YTD" in val_df.columns:
-                                            extra_df = pd.merge(extra_df, val_df[["Ticker", "SA_YTD"]].drop_duplicates("Ticker"), on="Ticker", how="left")
-                                            extra_df["YTD (%)"] = extra_df["SA_YTD"]
+                                        if not val_df.empty:
+                                            v_clean = val_df.copy()
+                                            v_clean["Ticker"] = v_clean["Ticker"].astype(str).str.split(".").str[0].str.strip().str.upper()
+                                            merge_c = ["Ticker"] + [c for c in ["SA_YTD", "Live_MCap", "Live_PE", "Live_PB", "Live_Div", "Live_Yld"] if c in v_clean.columns]
+                                            extra_df = pd.merge(extra_df, v_clean[merge_c].drop_duplicates("Ticker"), on="Ticker", how="left")
+                                            if "SA_YTD" in extra_df.columns:
+                                                extra_df["YTD (%)"] = extra_df["SA_YTD"]
+                                            if "Live_MCap" in extra_df.columns:
+                                                extra_df["Market_Cap_num"] = extra_df["Live_MCap"]
+                                            if "Live_PE" in extra_df.columns:
+                                                extra_df["P/E"] = extra_df["Live_PE"]
+                                            if "Live_PB" in extra_df.columns:
+                                                extra_df["P/B"] = extra_df["Live_PB"]
+                                            if "Live_Div" in extra_df.columns:
+                                                extra_df["Dividend"] = extra_df["Live_Div"]
+                                            if "Live_Yld" in extra_df.columns:
+                                                extra_df["Div Yield (%)"] = extra_df["Live_Yld"]
                                         df = pd.concat([df, extra_df], ignore_index=True)
                                         df["YTD (%)"] = pd.to_numeric(df["YTD (%)"], errors="coerce")
                     except Exception:
                         pass
-
-                return _apply_african_fundamentals_csv(df, ex_code)
+            afx_s = AFX_EXCHANGE_SLUGS.get(ex_code.upper(), "")
+            if (afx_s or af_prefix) and df["Market_Cap_num"].isna().any():
+                missing_tp = tuple(
+                    (
+                        r["Ticker"],
+                        float(r["Price_num"]) if pd.notnull(r["Price_num"]) else 0.0,
+                        str(r.get("_af_profile_url", "")),
+                    )
+                    for _, r in df[df["Market_Cap_num"].isna()].iterrows()
+                )
+                mcap_fill = enrich_missing_mcaps(missing_tp, afx_s, af_prefix)
+                if mcap_fill:
+                    df["Market_Cap_num"] = df["Market_Cap_num"].fillna(df["Ticker"].map(mcap_fill))
+            df = df.drop(columns=["_af_profile_url"], errors="ignore")
+            return _apply_african_fundamentals_csv(df, ex_code)
         except Exception:
             pass
 
@@ -1926,10 +2044,11 @@ try:
     afx_pe = _clean_base_val(next((v for k, v in live_metrics.items() if k.rstrip(":").strip().lower() in {"p/e", "pe", "pe ratio", "p/e ratio"}), None))
     clean_mcap = _fmt_mcap(afx_mcap_raw, stock_curr)
 
+    price_unit_lbl = "USc" if inspect_ex_code == "VFEX" else stock_curr
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric(
         label=f"{selected_ticker} Price",
-        value=f"{stock_curr} {stock_row['Price_num']:,.2f}" if pd.notnull(stock_row["Price_num"]) else "N/A",
+        value=f"{price_unit_lbl} {stock_row['Price_num']:,.2f}" if pd.notnull(stock_row["Price_num"]) else "N/A",
         delta=str(stock_row["Change"]) if "Change" in stock_row and stock_row["Change"] else None
     )
     m2.metric("P/E Ratio", f"{stock_row['P/E']:.2f}x" if pd.notnull(stock_row["P/E"]) else (afx_pe if afx_pe else "N/A"))
@@ -2220,7 +2339,7 @@ try:
             },
         )
         t5_rows = ev_t5.selection.rows if ev_t5 and hasattr(ev_t5, "selection") else []
-        if t5_rows and st.session_state.get("_last_t5_click") != (ex_code, st.session_state["_tbl_v_t5"], t5_rows[0]):
+        if t5_rows and t5_rows[0] < len(top5_val) and st.session_state.get("_last_t5_click") != (ex_code, st.session_state["_tbl_v_t5"], t5_rows[0]):
             st.session_state["_last_t5_click"] = (ex_code, st.session_state["_tbl_v_t5"], t5_rows[0])
             st.session_state["_tbl_v_port"] += 1
             st.session_state["_tbl_v_scr"] += 1
@@ -2363,21 +2482,22 @@ try:
                 pr_curr = pr_r.get("Currency", curr)
                 pr_ex = pr_r.get("Exchange", ex_code) if ex_code == "GLOBAL" else ex_code
                 pr_fx = fx_to_kes.get(pr_curr, 1.0)
-                if pr_ex.upper() == "ZSE" and pr_curr == "ZWG":
+                if (pr_ex.upper() == "ZSE" and pr_curr == "ZWG") or (pr_ex.upper() == "VFEX" and pr_curr == "USD"):
                     pr_fx = pr_fx / 100.0
                 est_total_disp = p_shares * pr_unit * pr_fx * kes_to_disp
+                pr_unit_lbl = "USc" if pr_ex.upper() == "VFEX" else pr_curr
                 st.markdown(
                     f"""
                     <div style="background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.28); padding: 8px 14px; border-radius: 8px; color: #FFFFFF; font-size: 0.92rem;">
                         <strong>Est. Buy Cost:</strong> <span style="color: #34D399; font-weight: 700;">{disp_curr} {est_total_disp:,.2f}</span>
-                        <span style="color: #CBD5E1; font-size: 0.84rem;"> &nbsp;({p_shares:g} shares @ {pr_curr} {pr_unit:,.2f})</span>
+                        <span style="color: #CBD5E1; font-size: 0.84rem;"> &nbsp;({p_shares:g} shares @ {pr_unit_lbl} {pr_unit:,.2f})</span>
                     </div>
                     """,
                     unsafe_allow_html=True
                 )
         elif trade_side == "Sell" and st.session_state.portfolio:
             sell_fx = fx_to_kes.get(sell_curr_lbl, 1.0)
-            if sel_ex_sell.upper() == "ZSE" and sell_curr_lbl == "ZWG":
+            if (sel_ex_sell.upper() == "ZSE" and sell_curr_lbl == "ZWG") or (sel_ex_sell.upper() == "VFEX" and sell_curr_lbl == "USD"):
                 sell_fx = sell_fx / 100.0
             held_sh_avail = float(held_match.get("Shares", p_shares))
             eff_sell_sh = min(float(p_shares), held_sh_avail)
@@ -2543,7 +2663,7 @@ try:
                     day_chg_pct, div_ps = 0.0, 0.0
 
             fx_mult = fx_to_kes.get(item_curr, 1.0)
-            if t_ex.upper() == "ZSE" and item_curr == "ZWG":
+            if (t_ex.upper() == "ZSE" and item_curr == "ZWG") or (t_ex.upper() == "VFEX" and item_curr == "USD"):
                 fx_mult = fx_mult / 100.0
             cost_val_kes = item["Shares"] * item["Buy_Price"] * fx_mult
             mkt_val_kes = item["Shares"] * cur_price * fx_mult
@@ -3083,14 +3203,16 @@ try:
     screener_view.insert(0, "No.", range(1, len(screener_view) + 1))
 
     display_cols = ["No."] + [c for c in base_cols if c in screener_view.columns]
-    curr_hdr = active_scr_curr if active_scr_curr else "Local"
-    curr_pfx = f"{active_scr_curr} " if active_scr_curr else ""
-    mcap_lbl = f"Market Cap ({curr_hdr} M)"
+    curr_hdr = "USc" if ex_code == "VFEX" else (active_scr_curr if active_scr_curr else "Local")
+    curr_pfx = "USc " if ex_code == "VFEX" else (f"{active_scr_curr} " if active_scr_curr else "")
+    mcap_curr_hdr = active_scr_curr if active_scr_curr else "Local"
+    mcap_curr_pfx = f"{active_scr_curr} " if active_scr_curr else ""
+    mcap_lbl = f"Market Cap ({mcap_curr_hdr} M)"
 
     color_cols = [c for c in ["Change", "YTD (%)"] if c in display_cols]
     num_fmt_dict = {
         "Price_num": f"{curr_pfx}{{:,.2f}}",
-        "Market_Cap_M": f"{curr_pfx}{{:,.2f}}M",
+        "Market_Cap_M": f"{mcap_curr_pfx}{{:,.2f}}M",
         "YTD (%)": "{:+.2f}%",
         "Volume_num": "{:,.0f}",
         "P/E": "{:.2f}x",
@@ -3129,7 +3251,7 @@ try:
     )
 
     scr_rows = ev_scr.selection.rows if ev_scr and hasattr(ev_scr, "selection") else []
-    if scr_rows and st.session_state.get("_last_scr_click") != (ex_code, st.session_state["_tbl_v_scr"], scr_rows[0]):
+    if scr_rows and scr_rows[0] < len(screener_view) and st.session_state.get("_last_scr_click") != (ex_code, st.session_state["_tbl_v_scr"], scr_rows[0]):
         st.session_state["_last_scr_click"] = (ex_code, st.session_state["_tbl_v_scr"], scr_rows[0])
         st.session_state["_tbl_v_t5"] += 1
         st.session_state["_tbl_v_port"] += 1
