@@ -400,6 +400,9 @@ def load_global_universe() -> pd.DataFrame:
                 if not sym:
                     continue
                 p_v = pd.to_numeric(it.get("price"), errors="coerce")
+                if ex_id == "JSE" and pd.notnull(p_v):
+                    p_v = float(p_v) / 100.0
+                row_curr = "USD" if (ex_id == "EGX" and sym in {"FAITA", "EGBE", "SAUD"}) else curr_code
                 c_v = pd.to_numeric(it.get("change"), errors="coerce")
                 mc_v = pd.to_numeric(it.get("marketCap"), errors="coerce")
                 full_g_name = str(it.get("n") or sym).strip()
@@ -410,7 +413,7 @@ def load_global_universe() -> pd.DataFrame:
                     "Exchange": ex_lbl,
                     "Country": country_lbl,
                     "Sector": raw_g_sec if raw_g_sec and raw_g_sec != "None" else _infer_sector(full_g_name),
-                    "Currency": curr_code,
+                    "Currency": row_curr,
                     "Market_Cap_num": float(mc_v) if pd.notnull(mc_v) and float(mc_v) > 0 else None,
                     "Price_num": round(float(p_v), 2) if pd.notnull(p_v) else None,
                     "Change": f"{float(c_v):+.2f}%" if pd.notnull(c_v) else "0.00%",
@@ -1413,6 +1416,45 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                 df["Dividend"] = df["Dividend"].fillna(df["Live_Div"])
                             if "Live_Yld" in df.columns:
                                 df["Div Yield (%)"] = df["Div Yield (%)"].fillna(df["Live_Yld"])
+
+                    # Convert ALL JSE share prices from ZAc (cents) to ZAR (Rands) & recalculate Div Yield (%)
+                    if ex_code.upper() == "JSE":
+                        df["Price_num"] = (pd.to_numeric(df["Price_num"], errors="coerce") / 100.0).round(2)
+                        df["Div Yield (%)"] = df.apply(
+                            lambda r: round((r["Dividend"] / r["Price_num"]) * 100, 2)
+                            if pd.notnull(r.get("Dividend")) and r["Dividend"] > 0 and pd.notnull(r.get("Price_num")) and r["Price_num"] > 0
+                            else r["Div Yield (%)"],
+                            axis=1
+                        )
+
+                    # Auto-detect & convert USD-denominated EGX share classes (e.g., FAITA, EGBE, SAIB, VLMR, EGSA, SEIGA, SAUD) to EGP
+                    if ex_code.upper() == "EGX":
+                        usd_egx_known = {"FAITA", "EGBE", "SAIB", "VLMR", "EGSA", "SEIGA", "SAUD", "GPPL", "TRTO", "NDRL"}
+                        fx_m = get_fx_rates_to_kes()
+                        usd_to_egp = fx_m.get("USD", 130.0) / fx_m.get("EGP", 2.60)
+
+                        def _is_usd_egx_row(r):
+                            if str(r.get("Ticker", "")).upper() in usd_egx_known:
+                                return True
+                            p_v = r.get("Price_num")
+                            d_v = r.get("Dividend")
+                            y_v = r.get("Live_Yld")
+                            if pd.notnull(p_v) and p_v > 0 and pd.notnull(d_v) and d_v > 0 and pd.notnull(y_v) and y_v > 0:
+                                raw_yld = (d_v / p_v) * 100.0
+                                if raw_yld / y_v > 25.0:
+                                    return True
+                            return False
+
+                        usd_mask = df.apply(_is_usd_egx_row, axis=1)
+                        if usd_mask.any():
+                            df.loc[usd_mask, "Price_num"] = (pd.to_numeric(df.loc[usd_mask, "Price_num"], errors="coerce") * usd_to_egp).round(2)
+                            df["Div Yield (%)"] = df.apply(
+                                lambda r: round((r["Dividend"] / r["Price_num"]) * 100, 2)
+                                if pd.notnull(r.get("Dividend")) and r["Dividend"] > 0 and pd.notnull(r.get("Price_num")) and r["Price_num"] > 0
+                                else r["Div Yield (%)"],
+                                axis=1
+                            )
+
                     if ex_code.upper() in YF_EXCHANGE_SUFFIXES:
                         yf_df = enrich_ytd_vol_from_yf(tuple(df["Ticker"].tolist()), ex_code)
                         if not yf_df.empty:
@@ -2279,7 +2321,7 @@ try:
     # TOP 5 LOWEST VALUATION MULTIPLES (P/E & P/B)
     # ==========================================
     st.subheader("Top 5 Lowest Valuation Multiples (Graham P/E × P/B Screen)")
-    st.caption(f"Quantitative screen ranking profitable {ex_code} equities with the lowest combined valuation multiples (P/E × P/B Graham multiple). For informational screening only—not investment advice.")
+    st.caption(f"Quantitative screen ranking profitable {ex_code} equities with the lowest combined valuation multiples (P/E × P/B Graham multiple). For informational screening only—not investment advice. DYOR before investing.")
 
     MAX_PE = 10.0
     MAX_PB = 1.0
@@ -2717,6 +2759,33 @@ try:
         total_est_div_disp = port_df[div_col_disp].sum()
 
         port_df["Allocation (%)"] = (port_df["Value (KES)"] / total_val_kes * 100) if total_val_kes > 0 else 0.0
+
+        psort_col, _ = st.columns([1.4, 2.6])
+        with psort_col:
+            port_sort_by = st.selectbox(
+                "Sort Portfolio By:",
+                options=[
+                    "Default Order",
+                    "Value (Highest → Lowest)",
+                    "Value (Smallest → Largest)",
+                    "Total Return % (Highest → Lowest)",
+                    "Total Return % (Lowest → Highest)",
+                    "Ticker (A → Z)",
+                ],
+                index=0,
+                key="port_sort_selector"
+            )
+        p_sort_map = {
+            "Value (Highest → Lowest)": ("Value (KES)", False),
+            "Value (Smallest → Largest)": ("Value (KES)", True),
+            "Total Return % (Highest → Lowest)": ("Total Return (%)", False),
+            "Total Return % (Lowest → Highest)": ("Total Return (%)", True),
+            "Ticker (A → Z)": ("Ticker", True),
+        }
+        if port_sort_by in p_sort_map:
+            ps_c, ps_a = p_sort_map[port_sort_by]
+            port_df = port_df.sort_values(by=ps_c, ascending=ps_a, na_position="last")
+
         port_df = port_df.reset_index(drop=True)
         port_df.insert(0, "No.", range(1, len(port_df) + 1))
 
