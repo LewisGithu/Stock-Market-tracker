@@ -1233,21 +1233,31 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                                 chg_c = next((c for c in sa_df.columns if "change" in str(c).lower()), None)
                                 vol_c = next((c for c in sa_df.columns if "volume" in str(c).lower()), None)
                                 if sym_c:
+                                    sem_known_dups = {
+                                        "IBLL", "SHEL", "MBL", "EMTL", "MSE", "NRL", "LOTO",
+                                        "ENLG", "HWF", "POL", "MOR", "MUAL", "TAD", "DEL", "ABCB", "GCL", "ALTG"
+                                    }
                                     existing_base = {str(x).split(".")[0].strip().upper() for x in df["Ticker"]}
                                     existing_t6 = {b[:6] for b in existing_base if len(b) >= 5}
                                     existing_t4 = {b[:4] for b in existing_base if len(b) >= 4}
-                                    existing_names = df["Full Name"].dropna().astype(str).tolist()
+                                    # Strip trailing currency tags like "(MUR)", "(US$)", "(USc)", "(GBP)" before fuzzy name check
+                                    existing_names = [
+                                        re.sub(r"\s*\((?:MUR|US\$|USc|USD|GBP|EUR)\)\s*$", "", str(n), flags=re.I).strip()
+                                        for n in df["Full Name"].dropna().astype(str).tolist()
+                                    ]
                                     extra_rows = []
                                     for _, sr in sa_df.iterrows():
                                         raw_sym = str(sr[sym_c]).strip().upper()
                                         base_sym = raw_sym.split(".")[0].strip()
                                         full_n = str(sr[nam_c]).strip()
+                                        clean_fn = re.sub(r"\s*\((?:MUR|US\$|USc|USD|GBP|EUR)\)\s*$", "", full_n, flags=re.I).strip()
                                         if (
                                             not base_sym
+                                            or (ex_code.upper() == "SEM" and base_sym in sem_known_dups)
                                             or base_sym in existing_base
                                             or base_sym[:6] in existing_t6
                                             or base_sym[:4] in existing_t4
-                                            or bool(get_close_matches(full_n, existing_names, n=1, cutoff=0.72))
+                                            or bool(get_close_matches(clean_fn, existing_names, n=1, cutoff=0.62))
                                         ):
                                             continue
                                         p_val = pd.to_numeric(re.sub(r"[^\d.]", "", str(sr[prc_c])), errors="coerce") if prc_c else None
@@ -1319,13 +1329,62 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                 n4_map = vn.drop_duplicates("_t4").set_index("_t4")["SA_Name"].to_dict()
                 sa_name_pool = vn["SA_Name"].astype(str).tolist()
 
-                ticker_aliases = {"FMHL": "FML", "CARB": "CRBC"}
+                ticker_aliases = {
+                    "FMHL": "FML", "CARB": "CRBC",
+                    "ENL": "ENLG", "VIVO": "SHEL", "IBL": "IBLL", "PBL": "MBL",
+                    "EMTEL": "EMTL", "MEDINE": "MSE", "LUX": "NRL", "LOTTO": "LOTO",
+                    "INNODIS": "HWF", "POLICY": "POL", "MORIL": "MOR", "MUA": "MUAL",
+                    "TADVEST": "TAD", "GRITUSD": "DEL", "ABCH": "ABCB",
+                }
+                sem_manual_names = {
+                    "AEIB": "African Export-Import Bank (Afreximbank)",
+                    "MCBG": "MCB Group Limited",
+                    "MCBGP": "MCB Group Limited (Preference)",
+                    "SBMH": "SBM Holdings Ltd",
+                    "NMHL": "New Mauritius Hotels Limited",
+                    "NITL": "National Investment Trust Ltd",
+                    "BMHL": "Beau Vallon / BMH Ltd",
+                    "ARINDO": "Arindo Holdings (Mauritius) Ltd",
+                    "BAYP": "Bayport Management Ltd",
+                    "AFRP": "Africure Pharmaceuticals Ltd",
+                    "ZIWETO": "Ziweto Holdings Ltd",
+                    "ACES": "African Clean Energy Solutions Ltd",
+                    "STFI": "Stellaris Financial Services Ltd",
+                    "TSAH": "Trans Switch Africa Holdings Ltd",
+                }
 
+            # SEM (Mauritius) normalization: convert (US$), (USc), and (GBP) prices into MUR before stripping tags
+            if ex_code.upper() == "SEM":
+                fx_m = get_fx_rates_to_kes()
+                mur_per_kes = 1.0 / fx_m.get("MUR", 2.8)
+                usd_to_mur = fx_m.get("USD", 130.0) * mur_per_kes
+                gbp_to_mur = fx_m.get("GBP", 165.0) * mur_per_kes
+
+                def _sem_fx_mult(r):
+                    tk = str(r.get("Ticker", "")).upper()
+                    nm = str(r.get("Full Name", "")).upper()
+                    if tk == "AEIB" or "(US$)" in nm or "(USD)" in nm:
+                        return usd_to_mur
+                    if "(USC)" in nm:
+                        return usd_to_mur / 100.0
+                    if "(GBP)" in nm:
+                        return gbp_to_mur
+                    return 1.0
+
+                sem_mults = df.apply(_sem_fx_mult, axis=1)
+                df["Price_num"] = (pd.to_numeric(df["Price_num"], errors="coerce") * sem_mults).round(2)
+
+            # Upgrade any single-word or ticker-only Full Name using StockAnalysis SA_Name + Title Case
+            if sa_list and not val_df.empty and "SA_Name" in val_df.columns:
                 def _upgrade_full_name(r):
-                    cur_n = str(r.get("Full Name", "")).strip()
+                    raw_n = str(r.get("Full Name", "")).strip()
                     tk = str(r.get("Ticker", "")).split(".")[0].strip().upper()
+                    if ex_code.upper() == "SEM" and tk in sem_manual_names:
+                        return sem_manual_names[tk]
+
+                    # Strip trailing currency tags like "(MUR)", "(US$)", "(USc)", "(GBP)" before checking if name is short
+                    cur_n = re.sub(r"\s*\((?:MUR|US\$|USc|USD|GBP|EUR)\)\s*$", "", raw_n, flags=re.I).strip()
                     lookup_tk = ticker_aliases.get(tk, tk)
-                    # Treat ticker-only or single-word short labels (e.g. "FMHL", "Rainbow", "Dairibord", "starafrica") as incomplete
                     is_short_or_one_word = (
                         not cur_n
                         or cur_n.upper() == tk
@@ -1333,24 +1392,25 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                         or (" " not in cur_n and len(cur_n) <= 14)
                     )
                     if not is_short_or_one_word:
-                        return cur_n
-                    cand = exact_nmap.get(lookup_tk) or n6_map.get(lookup_tk[:6]) or n4_map.get(lookup_tk[:4])
-                    if not cand and len(cur_n) >= 4:
-                        m_list = get_close_matches(cur_n, sa_name_pool, n=1, cutoff=0.45)
-                        if m_list:
-                            cand = m_list[0]
-                    chosen = str(cand).strip() if cand else cur_n
+                        chosen = cur_n
+                    else:
+                        cand = exact_nmap.get(lookup_tk) or n6_map.get(lookup_tk[:6]) or n4_map.get(lookup_tk[:4])
+                        if not cand and len(cur_n) >= 4:
+                            m_list = get_close_matches(cur_n, sa_name_pool, n=1, cutoff=0.45)
+                            if m_list:
+                                cand = m_list[0]
+                        chosen = str(cand).strip() if cand else cur_n
+
                     chosen = re.sub(r"(?i)starafrica\s*corporation", "Starafrica Corporation", chosen)
-                    # Normalize all-caps or lowercase names to clean Title Case while preserving acronyms (PLC, Ltd, ZSE, NMBZ, FBC, CBZ)
                     if chosen.isupper() or chosen.islower():
                         chosen = " ".join(w if (w.isupper() and len(w) <= 5) else w.capitalize() for w in chosen.split())
                     return chosen
 
                 df["Full Name"] = df.apply(_upgrade_full_name, axis=1)
 
-            # Final pass: ensure any remaining lowercase/all-caps Full Name uses clean Title Case
+            # Final pass: strip leftover currency tags and ensure clean Title Case
             def _clean_title_case(name_val):
-                s = str(name_val).strip()
+                s = re.sub(r"\s*\((?:MUR|US\$|USc|USD|GBP|EUR)\)\s*$", "", str(name_val), flags=re.I).strip()
                 if s.islower() or (s.isupper() and len(s) > 5):
                     return " ".join(w if (w.isupper() and len(w) <= 5) else w.capitalize() for w in s.split())
                 return s
