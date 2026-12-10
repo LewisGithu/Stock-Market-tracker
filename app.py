@@ -21,7 +21,7 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 st.set_page_config(page_title="Stock Market Tracker", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-@import url('https://googleapis.com');
+@import url('https://https://googleapis.com');
 
 html, body, [class*="css"] {
     font-family: 'Inter', sans-serif;
@@ -1300,7 +1300,31 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                 if mcap_fill:
                     df["Market_Cap_num"] = df["Market_Cap_num"].fillna(df["Ticker"].map(mcap_fill))
             df = df.drop(columns=["_af_profile_url"], errors="ignore")
-            return _apply_african_fundamentals_csv(df, ex_code)
+            df = _apply_african_fundamentals_csv(df, ex_code)
+
+            # ZSE final normalization:
+            # 1) Most AF ZSE prices are in ZWG cents (>= 10 -> /100), while FML (3.75) is already full ZWG
+            # 2) SA dividends are in ZWG cents (/100 -> full ZWG)
+            # 3) AF company profile Market Cap (e.g. RTG = 3.1B) replaces SA's 12x pre-denomination Market Cap
+            if ex_code.upper() == "ZSE":
+                p_raw = pd.to_numeric(df["Price_num"], errors="coerce")
+                df["Price_num"] = p_raw.where(p_raw < 10.0, p_raw / 100.0).round(2)
+                df["Dividend"] = (pd.to_numeric(df["Dividend"], errors="coerce") / 100.0).round(2)
+                zse_tp = tuple(
+                    (r["Ticker"], float(r["Price_num"]) if pd.notnull(r["Price_num"]) else 0.0, "")
+                    for _, r in df.iterrows()
+                )
+                af_zse_mcaps = enrich_missing_mcaps(zse_tp, afx_s, af_prefix)
+                if af_zse_mcaps:
+                    df["Market_Cap_num"] = df["Ticker"].map(af_zse_mcaps).fillna(df["Market_Cap_num"])
+                df["Div Yield (%)"] = df.apply(
+                    lambda r: round((r["Dividend"] / r["Price_num"]) * 100, 2)
+                    if pd.notnull(r.get("Dividend")) and r["Dividend"] > 0 and pd.notnull(r.get("Price_num")) and r["Price_num"] > 0
+                    else None,
+                    axis=1
+                )
+
+            return df
         except Exception:
             pass
 
@@ -2533,7 +2557,7 @@ try:
                 pr_curr = pr_r.get("Currency", curr)
                 pr_ex = pr_r.get("Exchange", ex_code) if ex_code == "GLOBAL" else ex_code
                 pr_fx = fx_to_kes.get(pr_curr, 1.0)
-                if (pr_ex.upper() == "ZSE" and pr_curr == "ZWG") or (pr_ex.upper() == "VFEX" and pr_curr == "USD"):
+                if pr_ex.upper() == "VFEX" and pr_curr == "USD":
                     pr_fx = pr_fx / 100.0
                 est_total_disp = p_shares * pr_unit * pr_fx * kes_to_disp
                 pr_unit_lbl = "USc" if pr_ex.upper() == "VFEX" else pr_curr
@@ -2548,7 +2572,7 @@ try:
                 )
         elif trade_side == "Sell" and st.session_state.portfolio:
             sell_fx = fx_to_kes.get(sell_curr_lbl, 1.0)
-            if (sel_ex_sell.upper() == "ZSE" and sell_curr_lbl == "ZWG") or (sel_ex_sell.upper() == "VFEX" and sell_curr_lbl == "USD"):
+            if sel_ex_sell.upper() == "VFEX" and sell_curr_lbl == "USD":
                 sell_fx = sell_fx / 100.0
             held_sh_avail = float(held_match.get("Shares", p_shares))
             eff_sell_sh = min(float(p_shares), held_sh_avail)
@@ -2714,7 +2738,7 @@ try:
                     day_chg_pct, div_ps = 0.0, 0.0
 
             fx_mult = fx_to_kes.get(item_curr, 1.0)
-            if (t_ex.upper() == "ZSE" and item_curr == "ZWG") or (t_ex.upper() == "VFEX" and item_curr == "USD"):
+            if t_ex.upper() == "VFEX" and item_curr == "USD":
                 fx_mult = fx_mult / 100.0
             cost_val_kes = item["Shares"] * item["Buy_Price"] * fx_mult
             mkt_val_kes = item["Shares"] * cur_price * fx_mult
@@ -3185,7 +3209,7 @@ try:
         )
 
     filtered_df = df.copy()
-    is_local_scr = (scr_disp_curr == "Local Currency") or (ex_code != "GLOBAL" and scr_disp_curr == curr and ex_code not in {"VFEX", "ZSE"})
+    is_local_scr = (scr_disp_curr == "Local Currency") or (ex_code != "GLOBAL" and scr_disp_curr == curr and ex_code != "VFEX")
     active_scr_curr = (curr if ex_code != "GLOBAL" else "") if is_local_scr else scr_disp_curr
 
     if not is_local_scr:
@@ -3197,7 +3221,7 @@ try:
             base_kes_series = pd.Series(fx_kes_map.get(curr, 1.0), index=filtered_df.index)
 
         mcap_conv = base_kes_series / target_kes_rate
-        subunit_div = 100.0 if ex_code in {"VFEX", "ZSE"} else 1.0
+        subunit_div = 100.0 if ex_code == "VFEX" else 1.0
         price_conv = mcap_conv / subunit_div
 
         filtered_df["Price_num"] = pd.to_numeric(filtered_df["Price_num"], errors="coerce") * price_conv
