@@ -1303,12 +1303,25 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
             df = _apply_african_fundamentals_csv(df, ex_code)
 
             # ZSE final normalization:
-            # 1) Most AF ZSE prices are in ZWG cents (>= 10 -> /100), while FML (3.75) is already full ZWG
+            # 1) Compare AF price against SA full-ZWG Live_Price (if ~100x higher, AF quoted in ZWG cents -> /100)
             # 2) SA dividends are in ZWG cents (/100 -> full ZWG)
-            # 3) AF company profile Market Cap (e.g. RTG = 3.1B) replaces SA's 12x pre-denomination Market Cap
+            # 3) AF company profile Market Cap replaces SA's 12x pre-denomination Market Cap
             if ex_code.upper() == "ZSE":
-                p_raw = pd.to_numeric(df["Price_num"], errors="coerce")
-                df["Price_num"] = p_raw.where(p_raw < 10.0, p_raw / 100.0).round(2)
+                def _norm_zse_price(r):
+                    p = pd.to_numeric(r.get("Price_num"), errors="coerce")
+                    sa_p = pd.to_numeric(r.get("Live_Price"), errors="coerce")
+                    if pd.isna(p):
+                        return round(float(sa_p), 2) if pd.notnull(sa_p) else None
+                    if pd.notnull(sa_p) and sa_p > 0:
+                        ratio = p / sa_p
+                        if ratio > 20.0:
+                            return round(float(p) / 100.0, 2)
+                        if ratio < 0.05:
+                            return round(float(sa_p), 2)
+                        return round(float(p), 2)
+                    return round(float(p) / 100.0, 2) if p >= 100.0 else round(float(p), 2)
+
+                df["Price_num"] = df.apply(_norm_zse_price, axis=1)
                 df["Dividend"] = (pd.to_numeric(df["Dividend"], errors="coerce") / 100.0).round(2)
                 zse_tp = tuple(
                     (r["Ticker"], float(r["Price_num"]) if pd.notnull(r["Price_num"]) else 0.0, "")
@@ -1533,6 +1546,9 @@ def get_fx_rates_to_kes() -> dict:
                     out[code] = 1.0 / float(per_kes)
             if "GBP" in out:
                 out["GBp"] = out["GBP"] / 100.0
+            # Guard against stale pre-redenomination ZWG quotes (> 15 KES per ZWG)
+            if out.get("ZWG", 0) > 15.0 or out.get("ZWG", 0) <= 0:
+                out["ZWG"] = 5.0
             return out
     except Exception:
         pass
