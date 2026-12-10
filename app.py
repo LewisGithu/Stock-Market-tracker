@@ -21,7 +21,7 @@ logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 st.set_page_config(page_title="Stock Market Tracker", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-@import url('https://https://googleapis.com');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
 
 html, body, [class*="css"] {
     font-family: 'Inter', sans-serif;
@@ -1185,6 +1185,13 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                     val_df = load_live_valuations(sa_list)
                     if not val_df.empty:
                         df = pd.merge(df, val_df, on="Ticker", how="left")
+                        if "SA_Name" in df.columns:
+                            # Replace ticker-only names (e.g. "FBC", "CBZ", "NMB", "MASH") with full company names
+                            is_abbrev = (
+                                (df["Full Name"].str.upper() == df["Ticker"].str.upper())
+                                | (df["Full Name"].str.len() <= 6)
+                            )
+                            df.loc[is_abbrev, "Full Name"] = df.loc[is_abbrev, "SA_Name"].fillna(df.loc[is_abbrev, "Full Name"])
                         if "Live_PE" in df.columns:
                             df["P/E"] = df["Live_PE"]
                         if "Live_PB" in df.columns:
@@ -1194,7 +1201,9 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                         if "Live_Yld" in df.columns:
                             df["Div Yield (%)"] = df["Live_Yld"]
                         if "Live_MCap" in df.columns:
-                            df["Market_Cap_num"] = df["Live_MCap"].fillna(df["AF_MCap"])
+                            live_mc = pd.to_numeric(df["Live_MCap"], errors="coerce")
+                            af_mc = pd.to_numeric(df["AF_MCap"], errors="coerce")
+                            df["Market_Cap_num"] = live_mc.fillna(af_mc)
                         # Prefix (_t6, _t4) & company-name fuzzy match for truncated African Financials tickers
                         if df["Market_Cap_num"].isna().any() and "Live_MCap" in val_df.columns:
                             v_pref = val_df.dropna(subset=["Live_MCap"]).copy()
@@ -1299,27 +1308,86 @@ def load_african_exchange(af_url: str, af_prefix: str, ex_curr: str, ex_code: st
                 mcap_fill = enrich_missing_mcaps(missing_tp, afx_s, af_prefix)
                 if mcap_fill:
                     df["Market_Cap_num"] = df["Market_Cap_num"].fillna(df["Ticker"].map(mcap_fill))
+            # Upgrade any single-word or ticker-only Full Name using StockAnalysis SA_Name (exact, prefix, or fuzzy) + Title Case
+            if sa_list and not val_df.empty and "SA_Name" in val_df.columns:
+                vn = val_df.dropna(subset=["SA_Name"]).copy()
+                vn["Ticker_Clean"] = vn["Ticker"].astype(str).str.split(".").str[0].str.strip().str.upper()
+                vn["_t6"] = vn["Ticker_Clean"].str.slice(0, 6)
+                vn["_t4"] = vn["Ticker_Clean"].str.slice(0, 4)
+                exact_nmap = vn.drop_duplicates("Ticker_Clean").set_index("Ticker_Clean")["SA_Name"].to_dict()
+                n6_map = vn.drop_duplicates("_t6").set_index("_t6")["SA_Name"].to_dict()
+                n4_map = vn.drop_duplicates("_t4").set_index("_t4")["SA_Name"].to_dict()
+                sa_name_pool = vn["SA_Name"].astype(str).tolist()
+
+                ticker_aliases = {"FMHL": "FML", "CARB": "CRBC"}
+
+                def _upgrade_full_name(r):
+                    cur_n = str(r.get("Full Name", "")).strip()
+                    tk = str(r.get("Ticker", "")).split(".")[0].strip().upper()
+                    lookup_tk = ticker_aliases.get(tk, tk)
+                    # Treat ticker-only or single-word short labels (e.g. "FMHL", "Rainbow", "Dairibord", "starafrica") as incomplete
+                    is_short_or_one_word = (
+                        not cur_n
+                        or cur_n.upper() == tk
+                        or len(cur_n) <= 6
+                        or (" " not in cur_n and len(cur_n) <= 14)
+                    )
+                    if not is_short_or_one_word:
+                        return cur_n
+                    cand = exact_nmap.get(lookup_tk) or n6_map.get(lookup_tk[:6]) or n4_map.get(lookup_tk[:4])
+                    if not cand and len(cur_n) >= 4:
+                        m_list = get_close_matches(cur_n, sa_name_pool, n=1, cutoff=0.45)
+                        if m_list:
+                            cand = m_list[0]
+                    chosen = str(cand).strip() if cand else cur_n
+                    chosen = re.sub(r"(?i)starafrica\s*corporation", "Starafrica Corporation", chosen)
+                    # Normalize all-caps or lowercase names to clean Title Case while preserving acronyms (PLC, Ltd, ZSE, NMBZ, FBC, CBZ)
+                    if chosen.isupper() or chosen.islower():
+                        chosen = " ".join(w if (w.isupper() and len(w) <= 5) else w.capitalize() for w in chosen.split())
+                    return chosen
+
+                df["Full Name"] = df.apply(_upgrade_full_name, axis=1)
+
+            # Final pass: ensure any remaining lowercase/all-caps Full Name uses clean Title Case
+            def _clean_title_case(name_val):
+                s = str(name_val).strip()
+                if s.islower() or (s.isupper() and len(s) > 5):
+                    return " ".join(w if (w.isupper() and len(w) <= 5) else w.capitalize() for w in s.split())
+                return s
+
+            df["Full Name"] = df["Full Name"].apply(_clean_title_case)
             df = df.drop(columns=["_af_profile_url"], errors="ignore")
             df = _apply_african_fundamentals_csv(df, ex_code)
 
             # ZSE final normalization:
             # 1) Compare AF price against SA full-ZWG Live_Price (if ~100x higher, AF quoted in ZWG cents -> /100)
-            # 2) SA dividends are in ZWG cents (/100 -> full ZWG)
-            # 3) AF company profile Market Cap replaces SA's 12x pre-denomination Market Cap
+            # 2) Keep 4 decimals when price < 1.0 ZWG so micro-priced stocks (e.g. ZECO) don't round to 0.00
+            # 3) SA dividends are in ZWG cents (/100 -> full ZWG)
+            # 4) AF company profile Market Cap replaces SA's 12x pre-denomination Market Cap
             if ex_code.upper() == "ZSE":
+                # Drop duplicate FML row if FMHL (First Mutual Holdings) is already present
+                if "FMHL" in set(df["Ticker"]) and "FML" in set(df["Ticker"]):
+                    df = df[df["Ticker"] != "FML"].copy()
+
                 def _norm_zse_price(r):
                     p = pd.to_numeric(r.get("Price_num"), errors="coerce")
                     sa_p = pd.to_numeric(r.get("Live_Price"), errors="coerce")
                     if pd.isna(p):
-                        return round(float(sa_p), 2) if pd.notnull(sa_p) else None
-                    if pd.notnull(sa_p) and sa_p > 0:
+                        val = float(sa_p) if pd.notnull(sa_p) else None
+                    elif pd.notnull(sa_p) and sa_p > 0:
                         ratio = p / sa_p
                         if ratio > 20.0:
-                            return round(float(p) / 100.0, 2)
-                        if ratio < 0.05:
-                            return round(float(sa_p), 2)
-                        return round(float(p), 2)
-                    return round(float(p) / 100.0, 2) if p >= 100.0 else round(float(p), 2)
+                            val = float(p) / 100.0
+                        elif ratio < 0.05:
+                            val = float(sa_p)
+                        else:
+                            val = float(p)
+                    else:
+                        # Unmatched AF tickers >= 50 cents (e.g. ZIMR=64c, RIOZ=84c, TNCI=85.09c) are quoted in ZWG cents
+                        val = float(p) / 100.0 if p >= 50.0 else float(p)
+                    if val is None:
+                        return None
+                    return round(val, 4) if val < 1.0 else round(val, 2)
 
                 df["Price_num"] = df.apply(_norm_zse_price, axis=1)
                 df["Dividend"] = (pd.to_numeric(df["Dividend"], errors="coerce") / 100.0).round(2)
@@ -3336,7 +3404,7 @@ try:
 
     color_cols = [c for c in ["Change", "YTD (%)"] if c in display_cols]
     num_fmt_dict = {
-        "Price_num": f"{curr_pfx}{{:,.2f}}",
+        "Price_num": (lambda v: f"{curr_pfx}{v:,.4f}" if pd.notnull(v) and 0 < abs(float(v)) < 1.0 else (f"{curr_pfx}{v:,.2f}" if pd.notnull(v) else "—")),
         "Market_Cap_M": f"{mcap_curr_pfx}{{:,.2f}}M",
         "YTD (%)": "{:+.2f}%",
         "Volume_num": "{:,.0f}",
