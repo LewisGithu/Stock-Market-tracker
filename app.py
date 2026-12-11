@@ -773,6 +773,14 @@ def load_live_valuations(sa_slug: str = "nairobi-stock-exchange"):
             div_col = next((c for c in sa_df.columns if "annual dividend" in str(c).lower() or "dividend" in str(c).lower()), None)
             yld_col = next((c for c in sa_df.columns if "yield" in str(c).lower()), None)
 
+            for sa_key, sa_col_name in [("1w", "SA_1W"), ("1m", "SA_1M"), ("3m", "SA_3M"), ("6m", "SA_6M"), ("1y", "SA_1Y")]:
+                p_match = next((c for c in sa_df.columns if str(c).strip().lower() in {sa_key, f"{sa_key} change", f"perf. {sa_key}"}), None)
+                if p_match:
+                    sub[sa_col_name] = pd.to_numeric(
+                        sa_df[p_match].astype(str).str.replace("%", "", regex=False).str.replace("+", "", regex=False).str.strip(),
+                        errors="coerce"
+                    )
+
             def _parse_sa_mcap(val):
                 s = re.sub(r"[^0-9.TBMK]", "", str(val).upper())
                 m = re.match(r"^([\d.]+)([TBMK]?)$", s)
