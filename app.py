@@ -1802,9 +1802,13 @@ def save_portfolio(data):
         st.query_params["d"] = pd.Timestamp.today().strftime("%Y-%m-%d")
 
 HISTORY_FILE = "nse_price_history.csv"
+INTRADAY_FILE = "nse_intraday_history.csv"
 
 def record_daily_nse_snapshot(market_df: pd.DataFrame):
-    today_str = pd.Timestamp.today().strftime("%Y-%m-%d")
+    now_ts = pd.Timestamp.now(tz="Africa/Nairobi").tz_localize(None)
+    today_str = now_ts.strftime("%Y-%m-%d")
+    hour_bucket = now_ts.strftime("%Y-%m-%d %H:00:00")
+
     snap = market_df[["Ticker", "Price_num"]].dropna().copy()
     snap["Date"] = today_str
     snap = snap.rename(columns={"Price_num": "Price"})[["Date", "Ticker", "Price"]]
@@ -1815,11 +1819,27 @@ def record_daily_nse_snapshot(market_df: pd.DataFrame):
             combined = pd.concat([existing, snap], ignore_index=True)
             combined = combined.drop_duplicates(subset=["Date", "Ticker"], keep="last")
             combined.to_csv(HISTORY_FILE, index=False)
+        except Exception:
+            snap.to_csv(HISTORY_FILE, index=False)
+    else:
+        snap.to_csv(HISTORY_FILE, index=False)
+
+    # Record hourly intraday ticks for 1D chart resolution
+    intra_snap = market_df[["Ticker", "Price_num"]].dropna().copy()
+    intra_snap["Timestamp"] = hour_bucket
+    intra_snap = intra_snap.rename(columns={"Price_num": "Price"})[["Timestamp", "Ticker", "Price"]]
+    if os.path.exists(INTRADAY_FILE):
+        try:
+            ex_i = pd.read_csv(INTRADAY_FILE)
+            comb_i = pd.concat([ex_i, intra_snap], ignore_index=True).drop_duplicates(subset=["Timestamp", "Ticker"], keep="last")
+            # Keep last 7 days of hourly intraday ticks
+            cutoff_i = (now_ts - pd.Timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+            comb_i = comb_i[comb_i["Timestamp"] >= cutoff_i]
+            comb_i.to_csv(INTRADAY_FILE, index=False)
             return
         except Exception:
             pass
-    snap.to_csv(HISTORY_FILE, index=False)
-
+    intra_snap.to_csv(INTRADAY_FILE, index=False)
 
 def build_stock_history(ticker: str, current_price: float, change_str: str, ytd_pct: float, live_metrics: dict) -> pd.DataFrame:
     if not current_price or current_price <= 0:
@@ -2203,7 +2223,7 @@ try:
     if (not live_metrics or "1 Year change" not in live_metrics) and inspect_ex_obj.get("af_prefix"):
         try:
             t_slug = "carb" if selected_ticker.upper() == "CRBC" else selected_ticker.strip().lower()
-            af_c_url = f"https://africanfinancials.com{inspect_ex_obj['af_prefix']}-{t_slug}/"
+            af_c_url = f"https://africanfinancials.com/company/{inspect_ex_obj['af_prefix']}-{t_slug}/"
             af_resp = get_http_session().get(af_c_url, timeout=8)
             if af_resp.status_code == 200:
                 af_soup = BeautifulSoup(af_resp.text, "lxml")
@@ -2321,6 +2341,21 @@ try:
             live_metrics
         )
         hist_df = filter_history_by_timeframe(full_hist_df, PERIOD_MAP[tf_choice])
+
+        # If 1D is selected, overlay hourly intraday ticks recorded in nse_intraday_history.csv
+        if PERIOD_MAP[tf_choice] == "1D" and os.path.exists(INTRADAY_FILE):
+            try:
+                idf = pd.read_csv(INTRADAY_FILE)
+                sub_i = idf[idf["Ticker"] == selected_ticker.upper()].copy()
+                if not sub_i.empty:
+                    sub_i["Date"] = pd.to_datetime(sub_i["Timestamp"], errors="coerce")
+                    sub_i = sub_i.dropna(subset=["Date"]).sort_values("Date")
+                    latest_d = sub_i["Date"].dt.date.max()
+                    today_ticks = sub_i[sub_i["Date"].dt.date == latest_d][["Date", "Price"]]
+                    if len(today_ticks) >= 2:
+                        hist_df = today_ticks
+            except Exception:
+                pass
         if inspect_ex_obj.get("sa_quote"):
             low_52, high_52, div_hist_df = load_af_company_profile(selected_ticker, inspect_ex_obj["sa_quote"])
 
@@ -2338,10 +2373,11 @@ try:
             title=f"{selected_ticker} — {tf_choice} Trend ({pct_chg:+.2f}%)",
             labels={"Price": f"Price ({stock_curr})", "Date": ""}
         )
+        hover_fmt_str = "%b %d, %Y %H:%M" if tf_choice == "1D" else "%b %d, %Y"
         fig_hist.update_traces(
             line=dict(color=line_color, width=2.5),
             fillcolor=fill_color,
-            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Price: {stock_curr} %{{y:,.2f}}<extra></extra>"
+            hovertemplate=f"<b>%{{x|{hover_fmt_str}}}</b><br>Price: {stock_curr} %{{y:,.2f}}<extra></extra>"
         )
         fig_hist.update_layout(
             template="plotly_white",
@@ -3101,31 +3137,123 @@ try:
                 if not p_hist_df.empty:
                     p_hist_df["Date"] = pd.to_datetime(p_hist_df["Date"]).dt.normalize()
                     p_hist_df = p_hist_df.sort_values("Date").drop_duplicates("Date", keep="last")
+
+                    raw_start_d = st.query_params.get("d")
+                    earliest_recorded = p_hist_df["Date"].min()
+                    purchase_dt = pd.to_datetime(raw_start_d, errors="coerce") if raw_start_d else earliest_recorded
+                    if pd.isna(purchase_dt) or earliest_recorded < purchase_dt:
+                        purchase_dt = earliest_recorded
+                    purchase_dt = purchase_dt.normalize()
+
+                    today_norm = pd.Timestamp.today().normalize()
+                    if purchase_dt <= today_norm:
+                        daily_grid = pd.date_range(purchase_dt, today_norm, freq="D")
+                        hist_csv_df = pd.read_csv(HISTORY_FILE) if os.path.exists(HISTORY_FILE) else pd.DataFrame()
+                        if not hist_csv_df.empty and "Date" in hist_csv_df.columns:
+                            hist_csv_df["Date"] = pd.to_datetime(hist_csv_df["Date"], errors="coerce").dt.normalize()
+
+                        series_list = []
+                        global_ex_set_p = {"GLOBAL", "NASDAQ", "NYSE", "LSE", "XETRA", "EURONEXT PARIS", "TSE", "TSX"}
+                        for _, pr_row in port_df.iterrows():
+                            tk_p = str(pr_row["Ticker"]).upper()
+                            ex_p = str(pr_row["Exchange"]).upper()
+                            sh_p = float(pr_row["Shares"])
+                            curr_p = str(pr_row["Currency"])
+                            fx_p = fx_to_kes.get(curr_p, 1.0)
+                            if ex_p == "VFEX" and curr_p == "USD":
+                                fx_p = fx_p / 100.0
+
+                            s_prices = pd.Series(index=daily_grid, dtype=float)
+                            if ex_p in global_ex_set_p:
+                                gh = load_global_history(tk_p, "1M")
+                                if not gh.empty:
+                                    gh_d = gh.copy()
+                                    gh_d["Date"] = pd.to_datetime(gh_d["Date"]).dt.tz_localize(None).dt.normalize()
+                                    gh_d = gh_d.drop_duplicates("Date", keep="last").set_index("Date")["Price"]
+                                    s_prices.update(gh_d)
+                            elif not hist_csv_df.empty:
+                                sub_h = hist_csv_df[hist_csv_df["Ticker"] == tk_p].dropna(subset=["Date", "Price"])
+                                if not sub_h.empty:
+                                    sub_s = sub_h.drop_duplicates("Date", keep="last").set_index("Date")["Price"]
+                                    s_prices.update(sub_s)
+
+                            s_prices.iloc[0] = float(pr_row["Buy Price"]) if pd.isna(s_prices.iloc[0]) else s_prices.iloc[0]
+                            s_prices.iloc[-1] = float(pr_row["Current Price"])
+                            s_prices = s_prices.ffill().bfill()
+                            series_list.append(s_prices * sh_p * fx_p)
+
+                        if series_list:
+                            recon_val = sum(series_list)
+                            recon_df = pd.DataFrame({
+                                "Date": daily_grid,
+                                "Value_KES": recon_val.values,
+                                "Cost_KES": float(total_cost_kes),
+                            })
+                            merged_p = pd.concat([recon_df, p_hist_df[p_hist_df["Date"] >= purchase_dt]], ignore_index=True)
+                            p_hist_df = merged_p.sort_values("Date").drop_duplicates("Date", keep="last")
+
                     pt_tf = st.radio(
                         "Portfolio Trend Timeframe:",
-                        options=["7D", "1M", "3M", "6M", "YTD", "1Y", "All"],
-                        index=6,
+                        options=["1D", "7D", "1M", "3M", "6M", "YTD", "1Y", "All"],
+                        index=7,
                         horizontal=True,
                         key="port_trend_tf"
                     )
-                    latest_dt = p_hist_df["Date"].max()
-                    pt_cutoffs = {
-                        "7D": latest_dt - pd.Timedelta(days=7),
-                        "1M": latest_dt - pd.DateOffset(months=1),
-                        "3M": latest_dt - pd.DateOffset(months=3),
-                        "6M": latest_dt - pd.DateOffset(months=6),
-                        "YTD": pd.Timestamp(year=latest_dt.year, month=1, day=1),
-                        "1Y": latest_dt - pd.DateOffset(years=1),
-                    }
-                    if pt_tf in pt_cutoffs:
-                        sliced_p = p_hist_df[p_hist_df["Date"] >= pt_cutoffs[pt_tf]]
-                        if not sliced_p.empty:
-                            p_hist_df = sliced_p
+
+                    if pt_tf == "1D" and os.path.exists(INTRADAY_FILE):
+                        try:
+                            idf_p = pd.read_csv(INTRADAY_FILE)
+                            if not idf_p.empty:
+                                idf_p["Date"] = pd.to_datetime(idf_p["Timestamp"], errors="coerce")
+                                idf_p = idf_p.dropna(subset=["Date"]).sort_values("Date")
+                                latest_day_p = idf_p["Date"].dt.date.max()
+                                day_ticks_p = idf_p[idf_p["Date"].dt.date == latest_day_p]
+                                ts_grid = sorted(day_ticks_p["Date"].unique())
+                                if len(ts_grid) >= 2:
+                                    intra_series = []
+                                    for _, pr_row in port_df.iterrows():
+                                        tk_p = str(pr_row["Ticker"]).upper()
+                                        ex_p = str(pr_row["Exchange"]).upper()
+                                        sh_p = float(pr_row["Shares"])
+                                        curr_p = str(pr_row["Currency"])
+                                        fx_p = fx_to_kes.get(curr_p, 1.0)
+                                        if ex_p == "VFEX" and curr_p == "USD":
+                                            fx_p = fx_p / 100.0
+                                        sp_i = pd.Series(index=pd.DatetimeIndex(ts_grid), dtype=float)
+                                        sub_tk = day_ticks_p[day_ticks_p["Ticker"] == tk_p].drop_duplicates("Date", keep="last").set_index("Date")["Price"]
+                                        sp_i.update(sub_tk)
+                                        sp_i.iloc[-1] = float(pr_row["Current Price"])
+                                        sp_i = sp_i.ffill().bfill()
+                                        intra_series.append(sp_i * sh_p * fx_p)
+                                    if intra_series:
+                                        p_hist_df = pd.DataFrame({
+                                            "Date": pd.DatetimeIndex(ts_grid),
+                                            "Value_KES": sum(intra_series).values,
+                                            "Cost_KES": float(total_cost_kes),
+                                        })
+                        except Exception:
+                            pass
+                    else:
+                        latest_dt = p_hist_df["Date"].max()
+                        pt_cutoffs = {
+                            "7D": latest_dt - pd.Timedelta(days=7),
+                            "1M": latest_dt - pd.DateOffset(months=1),
+                            "3M": latest_dt - pd.DateOffset(months=3),
+                            "6M": latest_dt - pd.DateOffset(months=6),
+                            "YTD": pd.Timestamp(year=latest_dt.year, month=1, day=1),
+                            "1Y": latest_dt - pd.DateOffset(years=1),
+                        }
+                        if pt_tf in pt_cutoffs:
+                            eff_cut = max(purchase_dt, pt_cutoffs[pt_tf])
+                            sliced_p = p_hist_df[p_hist_df["Date"] >= eff_cut]
+                            if not sliced_p.empty:
+                                p_hist_df = sliced_p
 
                     p_hist_df["Value_Disp"] = p_hist_df["Value_KES"] * kes_to_disp
                     if "Cost_KES" in p_hist_df.columns:
                         p_hist_df["Cost_Disp"] = p_hist_df["Cost_KES"] * kes_to_disp
 
+                    p_hover_fmt = "%b %d, %Y %H:%M" if pt_tf == "1D" else "%b %d, %Y"
                     fig_ptrend = px.area(
                         p_hist_df,
                         x="Date",
@@ -3140,7 +3268,7 @@ try:
                         line=dict(color="#059669", width=2.5),
                         marker=dict(size=7, color="#059669"),
                         fillcolor="rgba(5, 150, 105, 0.14)",
-                        hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Market Value: {disp_curr} %{{y:,.2f}}<extra></extra>"
+                        hovertemplate=f"<b>%{{x|{p_hover_fmt}}}</b><br>Market Value: {disp_curr} %{{y:,.2f}}<extra></extra>"
                     )
                     if "Cost_Disp" in p_hist_df.columns:
                         fig_ptrend.add_scatter(
@@ -3150,16 +3278,19 @@ try:
                             name=f"Invested Cost ({disp_curr})",
                             line=dict(color="#EAB308", width=2.3),
                             marker=dict(size=6, color="#EAB308"),
-                            hovertemplate=f"<b>%{{x|%b %d, %Y}}</b><br>Invested Cost: {disp_curr} %{{y:,.2f}}<extra></extra>"
+                            hovertemplate=f"<b>%{{x|{p_hover_fmt}}}</b><br>Invested Cost: {disp_curr} %{{y:,.2f}}<extra></extra>"
                         )
 
-                    x_cfg = dict(tickformat="%b %d, %Y", tickfont=dict(color="#0F172A", size=10))
-                    day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
-                    if day_span <= 10:
-                        x_cfg["tickmode"] = "array"
-                        x_cfg["tickvals"] = pd.date_range(p_hist_df["Date"].min(), p_hist_df["Date"].max(), freq="D").tolist()
+                    x_cfg = dict(tickformat=p_hover_fmt, tickfont=dict(color="#0F172A", size=10))
+                    if pt_tf == "1D":
+                        x_cfg["nticks"] = 6
                     else:
-                        x_cfg["nticks"] = 7
+                        day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
+                        if day_span <= 10:
+                            x_cfg["tickmode"] = "array"
+                            x_cfg["tickvals"] = pd.date_range(p_hist_df["Date"].min(), p_hist_df["Date"].max(), freq="D").tolist()
+                        else:
+                            x_cfg["nticks"] = 7
 
                     fig_ptrend.update_layout(
                         template="plotly_white",
@@ -3178,37 +3309,37 @@ try:
             except Exception:
                 pass
 
-        # Full-width horizontal row below the table for Stock & Sector Weights
+        # Row 1: Full-width Portfolio Weight by Stock (Ticker) for maximum label visibility
+        fig_alloc = px.pie(
+            port_df,
+            names="Ticker",
+            values=val_col_disp,
+            hole=0.45,
+            title="Portfolio Weight by Stock (Ticker)",
+            color_discrete_sequence=["#059669", "#1E3A8A", "#10B981", "#2563EB", "#34D399", "#3B82F6"]
+        )
+        fig_alloc.update_traces(
+            textinfo="label+percent",
+            hovertemplate=f"<b>Ticker: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
+        )
+        fig_alloc.update_layout(
+            autosize=True,
+            paper_bgcolor="#FFFFFF",
+            font=dict(color="#0F172A"),
+            title=dict(font=dict(color="#0F172A", size=15)),
+            legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
+            height=410,
+            margin=dict(l=20, r=35, t=55, b=55)
+        )
+        st.plotly_chart(
+            fig_alloc,
+            width="stretch",
+            config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
+        )
+
+        # Row 2: Sector and Country Weights side by side
         w_col1, w_col2 = st.columns(2)
         with w_col1:
-            fig_alloc = px.pie(
-                port_df,
-                names="Ticker",
-                values=val_col_disp,
-                hole=0.45,
-                title="Portfolio Weight by Stock (Ticker)",
-                color_discrete_sequence=["#059669", "#1E3A8A", "#10B981", "#2563EB", "#34D399", "#3B82F6"]
-            )
-            fig_alloc.update_traces(
-                textinfo="label+percent",
-                hovertemplate=f"<b>Ticker: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
-            )
-            fig_alloc.update_layout(
-                autosize=True,
-                paper_bgcolor="#FFFFFF",
-                font=dict(color="#0F172A"),
-                title=dict(font=dict(color="#0F172A", size=15)),
-                legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
-                height=390,
-                margin=dict(l=20, r=35, t=55, b=55)
-            )
-            st.plotly_chart(
-                fig_alloc,
-                width="stretch",
-                config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
-            )
-
-        with w_col2:
             sector_alloc = port_df.groupby("Sector", as_index=False)[val_col_disp].sum()
             fig_sec = px.pie(
                 sector_alloc,
@@ -3233,6 +3364,35 @@ try:
             )
             st.plotly_chart(
                 fig_sec,
+                width="stretch",
+                config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
+            )
+
+        with w_col2:
+            country_alloc = port_df.groupby("Country", as_index=False)[val_col_disp].sum()
+            fig_ctry = px.pie(
+                country_alloc,
+                names="Country",
+                values=val_col_disp,
+                hole=0.45,
+                title="Portfolio Weight by Country",
+                color_discrete_sequence=["#059669", "#2563EB", "#EAB308", "#10B981", "#1E3A8A", "#34D399"]
+            )
+            fig_ctry.update_traces(
+                textinfo="label+percent",
+                hovertemplate=f"<b>Country: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
+            )
+            fig_ctry.update_layout(
+                autosize=True,
+                paper_bgcolor="#FFFFFF",
+                font=dict(color="#0F172A"),
+                title=dict(font=dict(color="#0F172A", size=15)),
+                legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5),
+                height=390,
+                margin=dict(l=20, r=35, t=55, b=55)
+            )
+            st.plotly_chart(
+                fig_ctry,
                 width="stretch",
                 config={"displayModeBar": "hover", "scrollZoom": False, "displaylogo": False}
             )
