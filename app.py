@@ -1846,10 +1846,10 @@ def build_stock_history(ticker: str, current_price: float, change_str: str, ytd_
         points.append({"Date": today - pd.Timedelta(days=1), "Price": round(prev_close, 2)})
 
     for key_set, offset in [
-        ({"1W", "1WK"}, pd.Timedelta(days=7)),
-        ({"1M", "1MO"}, pd.DateOffset(months=1)),
-        ({"3M", "3MO"}, pd.DateOffset(months=3)),
-        ({"6M", "6MO"}, pd.DateOffset(months=6)),
+        ({"1W", "1WK", "1W CHANGE"}, pd.Timedelta(days=7)),
+        ({"1M", "1MO", "1M CHANGE"}, pd.DateOffset(months=1)),
+        ({"3M", "3MO", "3M CHANGE"}, pd.DateOffset(months=3)),
+        ({"6M", "6MO", "6M CHANGE"}, pd.DateOffset(months=6)),
     ]:
         raw_v = next((v for k, v in live_metrics.items() if k.strip().upper() in key_set), None)
         pct_v = _parse_pct(raw_v)
@@ -3444,13 +3444,19 @@ try:
     if "Market_Cap_num" in filtered_df.columns:
         filtered_df["Market_Cap_M"] = pd.to_numeric(filtered_df["Market_Cap_num"], errors="coerce") / 1e6
 
+    if "Change" in filtered_df.columns:
+        filtered_df["Change_num"] = pd.to_numeric(
+            filtered_df["Change"].astype(str).str.replace("%", "", regex=False).str.replace("+", "", regex=False).str.strip(),
+            errors="coerce"
+        )
+
     base_cols = ["Ticker", "Full Name"]
     if ex_code == "GLOBAL":
         base_cols += ["Exchange", "Country"]
     base_cols.append("Sector")
     if ex_code == "GLOBAL":
         base_cols.append("Currency")
-    base_cols += ["Price_num", "Market_Cap_M", "Change", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
+    base_cols += ["Price_num", "Market_Cap_M", "Change_num", "YTD (%)", "Volume_num", "P/E", "P/B", "Dividend", "Div Yield (%)"]
 
     screener_view = filtered_df.reset_index(drop=True).copy()
     screener_view.insert(0, "No.", range(1, len(screener_view) + 1))
@@ -3462,10 +3468,11 @@ try:
     mcap_curr_pfx = f"{active_scr_curr} " if active_scr_curr else ""
     mcap_lbl = f"Market Cap ({mcap_curr_hdr} M)"
 
-    color_cols = [c for c in ["Change", "YTD (%)"] if c in display_cols]
+    color_cols = [c for c in ["Change_num", "YTD (%)"] if c in display_cols]
     num_fmt_dict = {
         "Price_num": (lambda v: f"{curr_pfx}{v:,.4f}" if pd.notnull(v) and 0 < abs(float(v)) < 1.0 else (f"{curr_pfx}{v:,.2f}" if pd.notnull(v) else "—")),
         "Market_Cap_M": f"{mcap_curr_pfx}{{:,.2f}}M",
+        "Change_num": "{:+.2f}%",
         "YTD (%)": "{:+.2f}%",
         "Volume_num": "{:,.0f}",
         "P/E": "{:.2f}x",
@@ -3494,6 +3501,7 @@ try:
             "No.": st.column_config.NumberColumn("No.", format="%d", width="small"),
             "Price_num": st.column_config.NumberColumn(f"Price ({curr_hdr})"),
             "Market_Cap_M": st.column_config.NumberColumn(mcap_lbl),
+            "Change_num": st.column_config.NumberColumn("Change"),
             "YTD (%)": st.column_config.NumberColumn("YTD (%)"),
             "Volume_num": st.column_config.NumberColumn("Volume"),
             "P/E": st.column_config.NumberColumn("P/E Ratio"),
