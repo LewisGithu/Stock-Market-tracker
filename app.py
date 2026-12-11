@@ -3316,10 +3316,12 @@ try:
             values=val_col_disp,
             hole=0.45,
             title="Portfolio Weight by Stock (Ticker)",
-            color_discrete_sequence=["#059669", "#1E3A8A", "#10B981", "#2563EB", "#34D399", "#3B82F6"]
+            color_discrete_sequence=["#047857", "#1E3A8A", "#5C2D16", "#0F766E", "#1D4ED8", "#78350F"]
         )
         fig_alloc.update_traces(
             textinfo="label+percent",
+            insidetextfont=dict(color="#FFFFFF", size=12),
+            outsidetextfont=dict(color="#0F172A", size=11),
             hovertemplate=f"<b>Ticker: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
         )
         fig_alloc.update_layout(
@@ -3347,10 +3349,12 @@ try:
                 values=val_col_disp,
                 hole=0.45,
                 title="Portfolio Weight by Sector",
-                color_discrete_sequence=["#1E3A8A", "#059669", "#3B82F6", "#10B981", "#60A5FA", "#34D399"]
+                color_discrete_sequence=["#047857", "#1E3A8A", "#5C2D16", "#0F766E", "#1D4ED8", "#78350F"]
             )
             fig_sec.update_traces(
                 textinfo="label+percent",
+                insidetextfont=dict(color="#FFFFFF", size=12),
+                outsidetextfont=dict(color="#0F172A", size=11),
                 hovertemplate=f"<b>Sector: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
             )
             fig_sec.update_layout(
@@ -3376,10 +3380,12 @@ try:
                 values=val_col_disp,
                 hole=0.45,
                 title="Portfolio Weight by Country",
-                color_discrete_sequence=["#059669", "#2563EB", "#EAB308", "#10B981", "#1E3A8A", "#34D399"]
+                color_discrete_sequence=["#047857", "#1E3A8A", "#5C2D16", "#0F766E", "#1D4ED8", "#78350F"]
             )
             fig_ctry.update_traces(
                 textinfo="label+percent",
+                insidetextfont=dict(color="#FFFFFF", size=12),
+                outsidetextfont=dict(color="#0F172A", size=11),
                 hovertemplate=f"<b>Country: %{{label}}</b><br>Value: {disp_curr} %{{value:,.2f}}<br>Weight: %{{percent}}<extra></extra>"
             )
             fig_ctry.update_layout(
