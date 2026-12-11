@@ -1860,7 +1860,7 @@ def build_stock_history(ticker: str, current_price: float, change_str: str, ytd_
         jan1 = pd.Timestamp(year=today.year, month=1, day=1)
         points.append({"Date": jan1, "Price": round(current_price / (1 + float(ytd_pct) / 100), 2)})
 
-    one_y_raw = next((v for k, v in live_metrics.items() if k.strip().upper() in {"1Y", "1YR"}), None)
+    one_y_raw = next((v for k, v in live_metrics.items() if k.strip().upper() in {"1Y", "1YR", "1 YEAR CHANGE", "1Y CHANGE"}), None)
     one_y_pct = _parse_pct(one_y_raw)
     if one_y_pct is not None and (1 + one_y_pct / 100) > 0:
         points.append({"Date": today - pd.DateOffset(years=1), "Price": round(current_price / (1 + one_y_pct / 100), 2)})
@@ -2191,18 +2191,20 @@ try:
                             live_metrics[k_s] = v_s
         except Exception:
             pass
-    # Secondary fallback from African Financials company page
-    if not live_metrics and inspect_ex_obj.get("af_prefix"):
+    # Secondary fallback from African Financials company page (bypasses StockAnalysis exchange restrictions on NSE, USE, DSE, etc.)
+    if (not live_metrics or "1 Year change" not in live_metrics) and inspect_ex_obj.get("af_prefix"):
         try:
             t_slug = "carb" if selected_ticker.upper() == "CRBC" else selected_ticker.strip().lower()
-            af_c_url = f"https://africanfinancials.com/company/{inspect_ex_obj['af_prefix']}-{t_slug}/"
+            af_c_url = f"https://africanfinancials.com{inspect_ex_obj['af_prefix']}-{t_slug}/"
             af_resp = get_http_session().get(af_c_url, timeout=8)
             if af_resp.status_code == 200:
                 af_soup = BeautifulSoup(af_resp.text, "lxml")
-                for li in af_soup.select("li"):
-                    txt = li.get_text(" ", strip=True)
+                for el in af_soup.select("li, tr, div"):
+                    txt = el.get_text(" ", strip=True)
+                    if len(txt) > 120:
+                        continue
                     for label in ["Market Cap", "52 week range", "1 Year change", "Today's volume", "P/E", "EPS", "Dividend per share"]:
-                        if txt.lower().startswith(label.lower()):
+                        if txt.lower().startswith(label.lower()) and label not in live_metrics:
                             val_part = txt[len(label):].strip(" :")
                             if val_part and len(val_part) > 1:
                                 live_metrics[label] = val_part
