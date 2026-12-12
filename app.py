@@ -3200,39 +3200,44 @@ try:
                         key="port_trend_tf"
                     )
 
-                    if pt_tf == "1D" and os.path.exists(INTRADAY_FILE):
-                        try:
-                            idf_p = pd.read_csv(INTRADAY_FILE)
-                            if not idf_p.empty:
-                                idf_p["Date"] = pd.to_datetime(idf_p["Timestamp"], errors="coerce")
-                                idf_p = idf_p.dropna(subset=["Date"]).sort_values("Date")
-                                latest_day_p = idf_p["Date"].dt.date.max()
-                                day_ticks_p = idf_p[idf_p["Date"].dt.date == latest_day_p]
-                                ts_grid = sorted(day_ticks_p["Date"].unique())
-                                if len(ts_grid) >= 2:
-                                    intra_series = []
-                                    for _, pr_row in port_df.iterrows():
-                                        tk_p = str(pr_row["Ticker"]).upper()
-                                        ex_p = str(pr_row["Exchange"]).upper()
-                                        sh_p = float(pr_row["Shares"])
-                                        curr_p = str(pr_row["Currency"])
-                                        fx_p = fx_to_kes.get(curr_p, 1.0)
-                                        if ex_p == "VFEX" and curr_p == "USD":
-                                            fx_p = fx_p / 100.0
-                                        sp_i = pd.Series(index=pd.DatetimeIndex(ts_grid), dtype=float)
-                                        sub_tk = day_ticks_p[day_ticks_p["Ticker"] == tk_p].drop_duplicates("Date", keep="last").set_index("Date")["Price"]
-                                        sp_i.update(sub_tk)
-                                        sp_i.iloc[-1] = float(pr_row["Current Price"])
-                                        sp_i = sp_i.ffill().bfill()
-                                        intra_series.append(sp_i * sh_p * fx_p)
-                                    if intra_series:
-                                        p_hist_df = pd.DataFrame({
-                                            "Date": pd.DatetimeIndex(ts_grid),
-                                            "Value_KES": sum(intra_series).values,
-                                            "Cost_KES": float(total_cost_kes),
-                                        })
-                        except Exception:
-                            pass
+                    has_intraday_ticks = False
+                    if pt_tf == "1D":
+                        if os.path.exists(INTRADAY_FILE):
+                            try:
+                                idf_p = pd.read_csv(INTRADAY_FILE)
+                                if not idf_p.empty:
+                                    idf_p["Date"] = pd.to_datetime(idf_p["Timestamp"], errors="coerce")
+                                    idf_p = idf_p.dropna(subset=["Date"]).sort_values("Date")
+                                    latest_day_p = idf_p["Date"].dt.date.max()
+                                    day_ticks_p = idf_p[idf_p["Date"].dt.date == latest_day_p]
+                                    ts_grid = sorted(day_ticks_p["Date"].unique())
+                                    if len(ts_grid) >= 2:
+                                        intra_series = []
+                                        for _, pr_row in port_df.iterrows():
+                                            tk_p = str(pr_row["Ticker"]).upper()
+                                            ex_p = str(pr_row["Exchange"]).upper()
+                                            sh_p = float(pr_row["Shares"])
+                                            curr_p = str(pr_row["Currency"])
+                                            fx_p = fx_to_kes.get(curr_p, 1.0)
+                                            if ex_p == "VFEX" and curr_p == "USD":
+                                                fx_p = fx_p / 100.0
+                                            sp_i = pd.Series(index=pd.DatetimeIndex(ts_grid), dtype=float)
+                                            sub_tk = day_ticks_p[day_ticks_p["Ticker"] == tk_p].drop_duplicates("Date", keep="last").set_index("Date")["Price"]
+                                            sp_i.update(sub_tk)
+                                            sp_i.iloc[-1] = float(pr_row["Current Price"])
+                                            sp_i = sp_i.ffill().bfill()
+                                            intra_series.append(sp_i * sh_p * fx_p)
+                                        if intra_series:
+                                            p_hist_df = pd.DataFrame({
+                                                "Date": pd.DatetimeIndex(ts_grid),
+                                                "Value_KES": sum(intra_series).values,
+                                                "Cost_KES": float(total_cost_kes),
+                                            })
+                                            has_intraday_ticks = True
+                            except Exception:
+                                pass
+                        if not has_intraday_ticks:
+                            p_hist_df = p_hist_df.tail(2)
                     else:
                         latest_dt = p_hist_df["Date"].max()
                         pt_cutoffs = {
@@ -3253,13 +3258,18 @@ try:
                     if "Cost_KES" in p_hist_df.columns:
                         p_hist_df["Cost_Disp"] = p_hist_df["Cost_KES"] * kes_to_disp
 
-                    p_hover_fmt = "%b %d, %Y %H:%M" if pt_tf == "1D" else "%b %d, %Y"
+                    p_start_val = float(p_hist_df["Value_Disp"].iloc[0])
+                    p_end_val = float(p_hist_df["Value_Disp"].iloc[-1])
+                    p_pct_chg = ((p_end_val - p_start_val) / p_start_val * 100.0) if p_start_val > 0 else 0.0
+                    ptrend_title = f"Portfolio Value Trend ({pt_tf}: {p_pct_chg:+.2f}% — {disp_curr})"
+
+                    p_hover_fmt = "%b %d, %Y %H:%M" if has_intraday_ticks else "%b %d, %Y"
                     fig_ptrend = px.area(
                         p_hist_df,
                         x="Date",
                         y="Value_Disp",
                         markers=True,
-                        title=f"Portfolio Value Trend ({pt_tf} — {disp_curr})",
+                        title=ptrend_title,
                         labels={"Value_Disp": f"Value ({disp_curr})", "Date": ""}
                     )
                     fig_ptrend.update_traces(
@@ -3282,7 +3292,7 @@ try:
                         )
 
                     x_cfg = dict(tickformat=p_hover_fmt, tickfont=dict(color="#0F172A", size=10))
-                    if pt_tf == "1D":
+                    if has_intraday_ticks:
                         x_cfg["nticks"] = 6
                     else:
                         day_span = (p_hist_df["Date"].max() - p_hist_df["Date"].min()).days
@@ -3298,7 +3308,7 @@ try:
                         paper_bgcolor="#FFFFFF",
                         plot_bgcolor="#FFFFFF",
                         font=dict(color="#0F172A", size=11),
-                        title=dict(text=f"Portfolio Value Trend ({pt_tf} — {disp_curr})", font=dict(color="#0F172A", size=14), x=0.02),
+                        title=dict(text=ptrend_title, font=dict(color="#0F172A", size=14), x=0.02),
                         legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
                         yaxis=dict(title=f"Value ({disp_curr})", tickprefix=f"{disp_curr} ", tickfont=dict(color="#0F172A", size=10)),
                         xaxis=x_cfg,
